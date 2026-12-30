@@ -36,7 +36,8 @@ The workflow keeps the last good HRAC workbook in `pipeline/cache/` and uses it,
 
 ## What users can do
 
-- **Products:** search by name, EPA Reg. No., ingredient, CAS, company or pest; filter by status, HRAC group, company, use site, RUP; CSV export; shareable URLs.
+- **Start page:** big search box, live stats, popular ingredients and a tile for every HRAC group (with product counts). Searching or picking a tile switches to results; *Start over* returns here.
+- **Products:** results sorted by best match when searching (exact and brand-name hits first), removable filter chips, "More filters" for company and restricted-use, and "Show more" paging. Search by name, EPA Reg. No., ingredient, CAS, company or pest; filter by status, HRAC group, company, use site, RUP; CSV export; shareable URLs.
 - **Labels:** 4×6 or letter-width printable reference labels (name, reg. no., ingredients, HRAC group, RUP/signal word, optional CAS numbers, plus your own lot, size, storage notes).
 - **Reports:** product comparison (up to 4), MoA rotation report (flags repeated groups, lets you add timing notes), and product summary. Print/save as PDF, or CSV/JSON.
 - **Choose what goes in a report:** Minimal / Standard / Extended presets, or tick individual fields (company, registration and cancellation dates, RUP, signal word, formulation, ingredients with %, CAS, HRAC group and description, WSSA group, brand names, registered sites and pests, label link). An optional *Resistance resources* block points to the International Herbicide-Resistant Weed Database and HRAC. The choice is stored in the URL so it can be shared.
