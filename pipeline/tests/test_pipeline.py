@@ -81,3 +81,17 @@ def test_smart_title_keeps_codes():
     assert bd.smart_title("SAMPLE AUXIN 4SL HERBICIDE") == "Sample Auxin 4SL Herbicide"
     assert bd.smart_title("SAMPLE 2,4-D AMINE DF") == "Sample 2,4-D Amine DF"
     assert bd.smart_title("Already Mixed Case") == "Already Mixed Case"
+
+
+def test_read_table_tolerates_ragged_rows_and_pipe_delimiter(tmp_path):
+    f = tmp_path / "PRODUCT.TXT"
+    f.write_text("REG_NR|PROD_NAME|NOTE\n1-1|ALPHA|ok\n1-2|BETA|has|extra|pipes\n1-3|SHORT\n\n")
+    rows = bd.read_table(f)
+    assert [r["REG_NR"] for r in rows] == ["1-1", "1-2", "1-3"]
+    assert rows[1]["NOTE"] == "has|extra|pipes" and rows[2]["NOTE"] == ""
+
+
+def test_read_table_comma_header_with_quoted_commas(tmp_path):
+    f = tmp_path / "T.TXT"
+    f.write_text('A,B\n1,"x, y"\n')
+    assert bd.read_table(f)[0]["B"] == "x, y"

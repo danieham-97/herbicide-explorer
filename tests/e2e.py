@@ -1,4 +1,5 @@
 """End-to-end browser test. Usage: python tests/e2e.py [base_url]"""
+import re
 import sys
 from playwright.sync_api import sync_playwright
 
@@ -56,6 +57,40 @@ with sync_playwright() as p:
     csv = open(d.value.path()).read()
     check("CSV has header + 3 rows", len(csv.strip().splitlines()) == 4, csv)
 
+    # ---- customizable report contents
+    pg.click('[data-a="sub"][data-v="compare"]')
+    check("resistance resources on by default", "Heap, I." in pg.inner_text("#report-body"))
+    pg.uncheck('[data-opt="res"]')
+    check("resistance resources can be turned off", "Heap, I." not in pg.inner_text("#report-body"))
+    pg.check('[data-opt="res"]')
+    check("standard: no CAS row", pg.locator("#report-body th", has_text="CAS numbers").count() == 0)
+    pg.click('[data-a="preset"][data-v="ext"]')
+    body = pg.inner_text("#report-body")
+    check("extended: CAS, WSSA, cancelled, EPA link rows", all(t in body for t in ["CAS numbers", "1912-24-9", "Legacy WSSA groups", "Cancelled", "EPA label record link", "Mode-of-action descriptions"]), body[:300])
+    pg.click('[data-a="preset"][data-v="min"]')
+    check("minimal: no company/sites rows", pg.locator("#report-body th", has_text="Registered use sites").count() == 0 and pg.locator("#report-body th", has_text="Active ingredients").count() == 1)
+    pg.click('[data-a="preset"][data-v="ext"]')
+    pg.locator("details summary").click()
+    pg.uncheck('[data-field="company"]')
+    check("custom: unchecking a field removes its row", pg.locator("#report-body th", has_text=re.compile(r"^Company$")).count() == 0 and pg.locator("#report-body th", has_text="Company number").count() == 1 and "CAS numbers" in pg.inner_text("#report-body"))
+    check("custom selection saved in URL", "preset=custom" in pg.evaluate("location.hash") and "fields=" in pg.evaluate("location.hash"))
+    with pg.expect_download() as d:
+        pg.click('[data-a="csv-report"]')
+    rows = open(d.value.path()).read().strip().splitlines()
+    check("CSV follows custom fields (no Company col, has CAS)", "Company" not in rows[0].split(",")[1:] and "CAS numbers" in rows[0], rows[0])
+    with pg.expect_download() as d:
+        pg.click('[data-a="json-report"]')
+    import json as _j
+    j = _j.load(open(d.value.path()))
+    check("JSON export has full records", len(j) == 3 and "pplsUrl" in j[0] and "ais" in j[0])
+    pg.click('[data-a="sub"][data-v="summary"]')
+    check("summary honours custom fields", "CAS numbers" in pg.inner_text("#report-body") and pg.locator("#report-body th", has_text=re.compile(r"^Company$")).count() == 0)
+    # restore standard for later checks
+    pg.click('[data-a="preset"][data-v="std"]')
+    pg2c = b.new_page(); pg2c.goto(base + "#tab=reports&sel=99999-2&preset=custom&fields=reg,cas&sub=summary"); pg2c.wait_for_selector(".sheet")
+    t = pg2c.inner_text("#report-body")
+    check("shared URL restores custom fields", "CAS numbers" in t and "1912-24-9" in t and "Toxicity" not in t, t[:200]); pg2c.close()
+
     pg.click('nav [data-a="tab"][data-v="labels"]')
     check("3 labels rendered", pg.locator("#label-preview .label").count() == 3)
     pg.locator('[data-k="lot"]').first.fill("LOT-<b>42</b>")
@@ -64,6 +99,8 @@ with sync_playwright() as p:
     check("label disclaimer present", "not the EPA-accepted label" in pg.inner_text("#label-preview"))
     pg.select_option('[data-f="size"]', "letter")
     check("letter size class", pg.locator(".label.letter").count() == 3)
+    pg.check('[data-opt="labelCas"]')
+    check("label CAS column", pg.locator("#label-preview .label th", has_text="CAS").count() == 3 and "1912-24-9" in pg.inner_text("#label-preview"))
 
     pg.click('nav [data-a="tab"][data-v="moa"]')
     check("MoA table lists groups", pg.locator("tbody tr").count() == 9)

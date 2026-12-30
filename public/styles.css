@@ -62,3 +62,9 @@ dl{display:grid;grid-template-columns:150px 1fr;gap:6px 14px;margin:14px 0}dt{co
   body{background:#fff}.sheet{border:0;padding:0}
   @page{margin:.4in}
 }
+
+input[type=checkbox]{width:auto;accent-color:var(--g)}
+.chk{display:inline-flex;gap:6px;align-items:center;font-size:.9rem}
+.fieldgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px 14px}
+.fieldgrid label{display:flex;gap:6px;align-items:center;font-size:.88rem}
+summary{cursor:pointer}

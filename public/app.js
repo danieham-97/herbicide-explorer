@@ -5,19 +5,26 @@ const MAX_SEL = 8, MAX_COMPARE = 4;
 const TABS = [["products", "Products"], ["ingredients", "Ingredients"], ["moa", "Modes of action"], ["labels", "Labels"], ["reports", "Reports"], ["about", "Sources & about"]];
 
 let D = { products: [], ingredients: [], moa: [], meta: {} };
-const S = { tab: "products", q: "", status: "Active", moa: "", company: "", site: "", rup: "", sort: "name", sel: [], sub: "compare", size: "4x6", labels: {}, plan: {} };
+const S = { tab: "products", q: "", status: "Active", moa: "", company: "", site: "", rup: "", sort: "name", sel: [], sub: "compare", size: "4x6", labels: {}, plan: {}, preset: "std", fieldList: [], res: true, labelCas: false };
 
 // ---------------------------------------------------------------- URL state
-const KEYS = ["tab", "q", "status", "moa", "company", "site", "rup", "sort", "sub", "size"];
+const KEYS = ["tab", "q", "status", "moa", "company", "site", "rup", "sort", "sub", "size", "preset"];
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   KEYS.forEach((k) => p.has(k) && (S[k] = p.get(k)));
+  if (p.has("fields")) S.fieldList = p.get("fields").split(",").filter((id) => FIELDS.some((f) => f.id === id));
+  if (S.preset === "custom" && !S.fieldList.length) S.preset = "std";
+  if (!["min", "std", "ext", "custom"].includes(S.preset)) S.preset = "std";
+  S.res = p.get("res") !== "0"; S.labelCas = p.get("lc") === "1";
   if (p.has("sel")) S.sel = p.get("sel").split(",").filter((r) => D.products.some((x) => x.reg === r)).slice(0, MAX_SEL);
 }
 function writeHash() {
   const p = new URLSearchParams();
-  const def = { tab: "products", q: "", status: "Active", moa: "", company: "", site: "", rup: "", sort: "name", sub: "compare", size: "4x6" };
+  const def = { tab: "products", q: "", status: "Active", moa: "", company: "", site: "", rup: "", sort: "name", sub: "compare", size: "4x6", preset: "std" };
   KEYS.forEach((k) => S[k] !== def[k] && p.set(k, S[k]));
+  if (S.preset === "custom") p.set("fields", S.fieldList.join(","));
+  if (!S.res) p.set("res", "0");
+  if (S.labelCas) p.set("lc", "1");
   if (S.sel.length) p.set("sel", S.sel.join(","));
   history.replaceState(null, "", p.toString() ? "#" + p : location.pathname + location.search);
 }
@@ -43,6 +50,36 @@ function filtered() {
   const k = { name: (a, b) => a.name.localeCompare(b.name), reg: (a, b) => a.reg.localeCompare(b.reg, undefined, { numeric: true }), date: (a, b) => (b.regDate || "").localeCompare(a.regDate || "") };
   return r.sort(k[S.sort] || k.name);
 }
+
+// ------------------------------------------------------------ report fields
+// sets: m = Minimal, s = Standard, e = Extended (every field). One catalogue drives the
+// comparison table, the summary, the CSV export and the field picker.
+const wssaOf = (p) => uniq(p.moa.map((c) => D.moa.find((g) => g.code === c)?.wssa).filter(Boolean));
+const FIELDS = [
+  { id: "reg", label: "EPA Reg. No.", sets: "mse", html: (p) => esc(p.reg), csv: (p) => p.reg },
+  { id: "company", label: "Company", sets: "se", html: (p) => esc(p.company), csv: (p) => p.company },
+  { id: "companyNo", label: "Company number", sets: "e", html: (p) => esc(p.companyNo), csv: (p) => p.companyNo },
+  { id: "status", label: "EPA status", sets: "mse", html: (p) => esc(p.status), csv: (p) => p.status },
+  { id: "regDate", label: "Registered", sets: "se", html: (p) => fmtDate(p.regDate), csv: (p) => p.regDate || "" },
+  { id: "canDate", label: "Cancelled", sets: "e", html: (p) => fmtDate(p.canDate), csv: (p) => p.canDate || "" },
+  { id: "rup", label: "Restricted use", sets: "se", html: (p) => (p.rup ? "Yes" : "No"), csv: (p) => (p.rup ? "Yes" : "No") },
+  { id: "tox", label: "Toxicity category", sets: "se", html: (p) => esc(p.tox || "—"), csv: (p) => p.tox },
+  { id: "form", label: "Formulation", sets: "se", html: (p) => esc(p.form || "—"), csv: (p) => p.form },
+  { id: "ais", label: "Active ingredients (with %)", sets: "mse", html: (p) => p.ais.map((a) => `${esc(a.name)}${a.pct != null ? ` (${a.pct}%)` : ""}`).join("<br>") || "—", csv: (p) => p.ais.map((a) => `${a.name}${a.pct != null ? ` ${a.pct}%` : ""}`).join("; ") },
+  { id: "cas", label: "CAS numbers", sets: "e", html: (p) => p.ais.filter((a) => a.cas).map((a) => `${esc(a.name)}: ${esc(a.cas)}`).join("<br>") || "—", csv: (p) => p.ais.filter((a) => a.cas).map((a) => `${a.name}: ${a.cas}`).join("; ") },
+  { id: "moa", label: "HRAC groups", sets: "mse", html: (p) => esc(p.moa.join(", ") || "Not classified"), csv: (p) => p.moa.join("; ") },
+  { id: "wssa", label: "Legacy WSSA groups", sets: "e", html: (p) => esc(wssaOf(p).join(", ") || "—"), csv: (p) => wssaOf(p).join("; ") },
+  { id: "moaDesc", label: "Mode-of-action descriptions", sets: "e", html: (p) => p.moa.map((c) => `${esc(c)}: ${esc(moaDesc(c) || "—")}`).join("<br>") || "—", csv: (p) => p.moa.map((c) => `${c}: ${moaDesc(c)}`).join("; ") },
+  { id: "sites", label: "Registered use sites", sets: "se", html: (p) => esc(p.sites.join("; ") || "—"), csv: (p) => p.sites.join("; ") },
+  { id: "pests", label: "Target pests", sets: "se", html: (p) => esc(p.pests.join("; ") || "—"), csv: (p) => p.pests.join("; ") },
+  { id: "epa", label: "EPA label record link", sets: "e", html: (p) => esc(p.pplsUrl), csv: (p) => p.pplsUrl },
+];
+const PRESET_SET = { min: "m", std: "s", ext: "e" };
+const activeFields = () => (S.preset === "custom" ? FIELDS.filter((f) => S.fieldList.includes(f.id)) : FIELDS.filter((f) => f.sets.includes(PRESET_SET[S.preset] || "s")));
+const resSection = () => (S.res ? `<h3>Resistance-management resources</h3><ul>
+  <li>HRAC Global herbicide mode-of-action classification: hracglobal.com (groups in this report follow its master list).</li>
+  <li>Species-specific resistance cases: International Herbicide-Resistant Weed Database, www.weedscience.org. Cite as: Heap, I. The International Herbicide-Resistant Weed Database. Online. Available at www.weedscience.org (accessed ${esc(new Date().toLocaleDateString())}).</li>
+  <li>Local resistance patterns and recommendations: your state university extension service.</li></ul>` : "");
 
 // -------------------------------------------------------------------- views
 function viewProducts() {
@@ -116,8 +153,8 @@ function labelHtml(p) {
     <div>${esc(p.company)}${p.form ? " · " + esc(p.form) : ""}</div>
     <div class="row2">${p.moa.length ? `<div><div style="font-size:.65rem;font-weight:700">HRAC GROUP</div><div class="moabig">${esc(p.moa.join(" + "))}</div></div>` : ""}
       <div style="flex:1">${p.rup ? '<div class="rupb">RESTRICTED USE PESTICIDE</div>' : ""}${p.tox ? `<div style="margin-top:4px"><b>Tox:</b> ${esc(p.tox)}</div>` : ""}${p.status === "Cancelled" ? '<div class="rupb" style="margin-top:4px">EPA STATUS: CANCELLED</div>' : ""}</div></div>
-    <table><thead><tr><th>Active ingredient</th><th>%</th><th>HRAC</th></tr></thead><tbody>
-      ${p.ais.map((a) => `<tr><td>${esc(a.name)}</td><td>${a.pct ?? ""}</td><td>${esc(a.moa.join(", ") || "—")}</td></tr>`).join("")}</tbody></table>
+    <table><thead><tr><th>Active ingredient</th>${S.labelCas ? "<th>CAS</th>" : ""}<th>%</th><th>HRAC</th></tr></thead><tbody>
+      ${p.ais.map((a) => `<tr><td>${esc(a.name)}</td>${S.labelCas ? `<td>${esc(a.cas)}</td>` : ""}<td>${a.pct ?? ""}</td><td>${esc(a.moa.join(", ") || "—")}</td></tr>`).join("")}</tbody></table>
     ${p.sites.length ? `<div><b>Registered sites (EPA data):</b> ${esc(p.sites.slice(0, 8).join("; "))}${p.sites.length > 8 ? "…" : ""}</div>` : ""}
     <table class="fill"><tbody>
       <tr><td><b>Lot / batch</b></td><td>${esc(L.lot)}</td><td><b>Container size</b></td><td>${esc(L.size)}</td></tr>
@@ -133,6 +170,7 @@ function viewLabels() {
     <div class="panel stack"><h2>Reference labels</h2>
       <p class="meta">Printable container / tank / shelf labels with the key identifiers and mode-of-action group. Fill in your own lot and storage details.</p>
       <label class="f">Label size<select data-f="size"><option value="4x6" ${S.size === "4x6" ? "selected" : ""}>4 × 6 in</option><option value="letter" ${S.size === "letter" ? "selected" : ""}>Letter width</option></select></label>
+      <label class="chk"><input type="checkbox" data-opt="labelCas" ${S.labelCas ? "checked" : ""}> Show CAS numbers</label>
       <button class="btn pri" data-a="print" data-v="labels">Print / save as PDF</button></div>
     ${items.map((p) => { const L = labelData(p); return `<div class="panel stack"><b>${esc(p.name)}</b>
       <label class="f">Lot / batch<input data-l="${esc(p.reg)}" data-k="lot" value="${esc(L.lot)}"></label>
@@ -145,12 +183,9 @@ function viewLabels() {
 
 // ------------------------------------------------------------------ reports
 function compareSheet(items) {
-  const rows = [["EPA Reg. No.", (p) => esc(p.reg)], ["Company", (p) => esc(p.company)], ["Status", (p) => esc(p.status)],
-    ["Registered", (p) => fmtDate(p.regDate)], ["Restricted use", (p) => (p.rup ? "Yes" : "No")], ["Toxicity", (p) => esc(p.tox || "—")], ["Formulation", (p) => esc(p.form || "—")],
-    ["Active ingredients", (p) => p.ais.map((a) => `${esc(a.name)}${a.pct != null ? ` (${a.pct}%)` : ""}`).join("<br>") || "—"],
-    ["HRAC groups", (p) => esc(p.moa.join(", ") || "Not classified")], ["Registered sites", (p) => esc(p.sites.join("; ") || "—")], ["Target pests", (p) => esc(p.pests.join("; ") || "—")]];
-  return `<div class="sheet"><h2>Product comparison</h2><p>${stamp()}</p><table><thead><tr><th></th>${items.map((p) => `<th>${esc(p.name)}</th>`).join("")}</tr></thead><tbody>
-    ${rows.map(([h, f]) => `<tr><th>${h}</th>${items.map((p) => `<td>${f(p)}</td>`).join("")}</tr>`).join("")}</tbody></table>${disclaimer()}</div>`;
+  const fs = activeFields();
+  return `<div class="sheet"><h2>Product comparison</h2><p>${stamp()}</p>${fs.length ? `<table><thead><tr><th></th>${items.map((p) => `<th>${esc(p.name)}</th>`).join("")}</tr></thead><tbody>
+    ${fs.map((f) => `<tr><th>${esc(f.label)}</th>${items.map((p) => `<td>${f.html(p)}</td>`).join("")}</tr>`).join("")}</tbody></table>` : "<p>No fields selected. Choose fields under Report contents.</p>"}${resSection()}${disclaimer()}</div>`;
 }
 function rotationData(items) {
   const count = {};
@@ -170,22 +205,33 @@ function rotationSheet(items) {
   <li>${Object.keys(count).length} distinct HRAC group(s) across ${items.length} product(s).</li>
   ${reps.map(([g, v]) => `<li>Group ${esc(g)} appears in ${v.length} products (${esc(v.join(", "))}). Repeated use of one mode of action increases selection pressure for resistance.</li>`).join("")}
   ${unk.map((p) => `<li>${esc(p.name)} has no HRAC classification in the data. Check its label.</li>`).join("")}</ul>
-  <p><small>Premix products count each of their groups. Whether a group is <em>effective</em> depends on the weed species and local resistance; this report does not assess that. See weedscience.org.</small></p>${disclaimer()}</div>`;
+  <p><small>Premix products count each of their groups. Whether a group is <em>effective</em> depends on the weed species and local resistance; this report does not assess that.</small></p>${resSection()}${disclaimer()}</div>`;
 }
 function summarySheet(items) {
-  return `<div class="sheet"><h2>Product summary</h2><p>${stamp()}</p>${items.map((p) => `<h3>${esc(p.name)} — EPA Reg. No. ${esc(p.reg)}</h3>
-  <p>${esc(p.company)} · ${esc(p.status)}${p.rup ? " · Restricted use" : ""} · HRAC ${esc(p.moa.join(", ") || "n/a")}<br>Active: ${aiText(p)}<br>Sites: ${esc(p.sites.join("; ") || "—")}<br>Pests: ${esc(p.pests.join("; ") || "—")}<br>EPA record: ${esc(p.pplsUrl)}</p>`).join("")}${disclaimer()}</div>`;
+  const fs = activeFields();
+  return `<div class="sheet"><h2>Product summary</h2><p>${stamp()}</p>${items.map((p) => `<h3>${esc(p.name)}</h3>${fs.length ? `<table><tbody>${fs.map((f) => `<tr><th style="width:28%;text-align:left">${esc(f.label)}</th><td>${f.html(p)}</td></tr>`).join("")}</tbody></table>` : ""}`).join("")}${resSection()}${disclaimer()}</div>`;
 }
 const stamp = () => `Generated ${esc(new Date().toLocaleString())} from EPA PPIS and HRAC data (built ${esc(D.meta.generated ? new Date(D.meta.generated).toLocaleDateString() : "unknown")})${D.meta.sample ? " — <b>SAMPLE DATA, not real EPA records</b>" : ""}.`;
 const disclaimer = () => `<p><small><b>Reference report only.</b> Not EPA-accepted labeling and not a recommendation. Always follow the current product label and your state's requirements.</small></p>`;
 
+function optsPanel() {
+  const on = new Set(activeFields().map((f) => f.id));
+  const presets = [["min", "Minimal"], ["std", "Standard"], ["ext", "Extended (all data)"]];
+  return `<div class="panel" style="margin-bottom:12px"><div class="sub" style="margin:0 0 8px;align-items:center"><b>Report contents:</b>
+    ${presets.map(([k, l]) => `<button class="btn sm ${S.preset === k ? "on" : ""}" data-a="preset" data-v="${k}">${l}</button>`).join("")}
+    <span class="meta">${on.size} of ${FIELDS.length} fields${S.preset === "custom" ? " (custom)" : ""}</span></div>
+    <details ${S.preset === "custom" ? "open" : ""}><summary>Choose individual fields</summary>
+    <div class="fieldgrid" style="margin-top:8px">${FIELDS.map((f) => `<label><input type="checkbox" data-field="${f.id}" ${on.has(f.id) ? "checked" : ""}> ${esc(f.label)}</label>`).join("")}</div></details></div>`;
+}
 function viewReports() {
   const items = sel();
   if (!items.length) return `<div class="panel empty">Select products on the Products tab to build reports. Pick up to ${MAX_COMPARE} for a comparison.<br><br><button class="btn pri" data-a="tab" data-v="products">Browse products</button></div>`;
   const subs = [["compare", "Comparison"], ["rotation", "MoA rotation"], ["summary", "Summary"]];
   const body = S.sub === "compare" ? compareSheet(items.slice(0, MAX_COMPARE)) : S.sub === "rotation" ? rotationSheet(items) : summarySheet(items);
   return `<div class="sub">${subs.map(([k, l]) => `<button class="btn ${S.sub === k ? "on" : ""}" data-a="sub" data-v="${k}">${l}</button>`).join("")}
-    <span style="flex:1"></span><button class="btn" data-a="csv-report">Download CSV</button><button class="btn pri" data-a="print" data-v="report">Print / save as PDF</button></div>
+    <span style="flex:1"></span><button class="btn" data-a="csv-report">CSV</button><button class="btn" data-a="json-report">JSON</button><button class="btn pri" data-a="print" data-v="report">Print / save as PDF</button></div>
+  <div class="sub"><label class="chk"><input type="checkbox" data-opt="res" ${S.res ? "checked" : ""}> Include resistance-management resources</label></div>
+  ${S.sub !== "rotation" ? optsPanel() : ""}
   ${S.sub === "compare" && items.length > MAX_COMPARE ? `<p class="note">Comparison shows the first ${MAX_COMPARE} selected products.</p>` : ""}
   ${S.sub === "rotation" ? `<div class="panel stack" style="margin-bottom:12px"><b>Optional: add a timing note for each product</b>${items.map((p) => `<label class="f">${esc(p.name)}<input data-plan="${esc(p.reg)}" value="${esc(S.plan[p.reg] || "")}" placeholder="e.g. Pre-emergence, April"></label>`).join("")}</div>` : ""}
   <div id="report-body">${body}</div>`;
@@ -214,9 +260,8 @@ function download(name, text, type = "text/csv") {
 }
 const csvCell = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 const toCsv = (rows) => rows.map((r) => r.map(csvCell).join(",")).join("\r\n");
-function productRows(list) {
-  return [["EPA Reg No", "Product", "Company", "Status", "Registered", "Cancelled", "RUP", "Active ingredients", "HRAC groups", "Sites", "Pests", "EPA record"],
-    ...list.map((p) => [p.reg, p.name, p.company, p.status, p.regDate || "", p.canDate || "", p.rup ? "Yes" : "No", p.ais.map((a) => `${a.name}${a.pct != null ? ` ${a.pct}%` : ""}`).join("; "), p.moa.join("; "), p.sites.join("; "), p.pests.join("; "), p.pplsUrl])];
+function productRows(list, fields = activeFields()) {
+  return [["Product", ...fields.map((f) => f.label)], ...list.map((p) => [p.name, ...fields.map((f) => f.csv(p))])];
 }
 function print(html) {
   $("#print-root").innerHTML = html;
@@ -263,7 +308,9 @@ document.addEventListener("click", (e) => {
   else if (a === "byai") go("products", { q: v, status: "" });
   else if (a === "bymoa") go("products", { moa: v, q: "", status: "Active" });
   else if (a === "label-now") { if (!S.sel.includes(r)) S.sel.push(r); $("#dlg").close(); go("labels"); }
-  else if (a === "csv-results") download("herbicide-products.csv", toCsv(productRows(filtered())));
+  else if (a === "csv-results") download("herbicide-products.csv", toCsv(productRows(filtered(), FIELDS)));
+  else if (a === "preset") { S.preset = v; render(); }
+  else if (a === "json-report") download("herbicide-selection.json", JSON.stringify(sel(), null, 2), "application/json");
   else if (a === "csv-report") download("herbicide-report.csv", toCsv(productRows(S.sub === "compare" ? sel().slice(0, MAX_COMPARE) : sel())));
   else if (a === "print") print(v === "labels" ? $("#label-preview").innerHTML : $("#report-body").innerHTML);
 });
@@ -274,8 +321,15 @@ document.addEventListener("input", (e) => {
   else if (t.dataset.plan !== undefined) { S.plan[t.dataset.plan] = t.value; $("#report-body").innerHTML = rotationSheet(sel()); }
 });
 document.addEventListener("change", (e) => {
-  const f = e.target.dataset.f; if (!f) return;
-  S[f] = e.target.value;
+  const t = e.target;
+  if (t.dataset.field) {
+    if (S.preset !== "custom") { S.fieldList = activeFields().map((f) => f.id); S.preset = "custom"; }
+    S.fieldList = t.checked ? [...new Set([...S.fieldList, t.dataset.field])] : S.fieldList.filter((id) => id !== t.dataset.field);
+    render(); return;
+  }
+  if (t.dataset.opt) { S[t.dataset.opt] = t.checked; render(); return; }
+  const f = t.dataset.f; if (!f) return;
+  S[f] = t.value;
   f === "size" ? ($("#label-preview").innerHTML = sel().map(labelHtml).join("")) && writeHash() : S.tab === "products" ? refreshResults() : render();
 });
 $("#dlg").addEventListener("click", (e) => e.target === $("#dlg") && $("#dlg").close());

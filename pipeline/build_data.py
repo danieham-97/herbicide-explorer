@@ -56,17 +56,28 @@ class ScopeError(RuntimeError):
 
 # --------------------------------------------------------------------------- IO
 def read_table(path: Path) -> list[dict]:
-    """Read a delimited text table with a header row. Keys upper-cased."""
+    """Read a delimited text table with a header row. Keys upper-cased.
+
+    The delimiter is the most frequent of , | tab ; in the header line (more reliable than
+    sniffing a sample). Rows with extra or missing fields never crash: extras are folded into
+    the last column and short rows are padded, so one malformed line can't sink the build.
+    """
     raw = path.read_bytes().decode("utf-8-sig", errors="replace")
-    sample = raw[:4096]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",|\t;")
-    except csv.Error:
-        dialect = csv.excel
-    rdr = csv.DictReader(io.StringIO(raw), dialect=dialect)
+    lines = raw.splitlines()
+    header_line = next((ln for ln in lines if ln.strip()), "")
+    delim = max(",|\t;", key=header_line.count)
+    if header_line.count(delim) == 0:
+        raise ScopeError(f"{path.name}: no delimiter found in header line {header_line[:120]!r}")
+    rdr = csv.reader(io.StringIO(raw), delimiter=delim)
+    header = [h.strip().upper() for h in next(rdr, [])]
     rows = []
-    for r in rdr:
-        rows.append({(k or "").strip().upper(): (v or "").strip() for k, v in r.items()})
+    for rec in rdr:
+        if not any(c.strip() for c in rec):
+            continue
+        if len(rec) > len(header):
+            rec = rec[: len(header) - 1] + [delim.join(rec[len(header) - 1:])]
+        rec = rec + [""] * (len(header) - len(rec))
+        rows.append({h: v.strip() for h, v in zip(header, rec)})
     return rows
 
 
@@ -431,9 +442,10 @@ def inventory(folder: Path) -> str:
     lines = []
     for p in sorted(folder.rglob("*")):
         if p.is_file():
-            head = p.read_bytes()[:200].decode("utf-8", "replace").splitlines()[:1]
-            lines.append(f"  {p.relative_to(folder)}  {p.stat().st_size:,} B  | {(head[0] if head else '')[:150]}")
-    return "\n".join(lines[:80]) or "  (no files extracted)"
+            head = p.read_bytes()[:900].decode("utf-8", "replace").splitlines()[:3]
+            lines.append(f"  {p.relative_to(folder)}  {p.stat().st_size:,} B")
+            lines.extend(f"      | {h[:180]}" for h in head)
+    return "\n".join(lines[:200]) or "  (no files extracted)"
 
 
 def main(argv=None) -> int:
@@ -451,7 +463,7 @@ def main(argv=None) -> int:
                 try:
                     folder, hrac, srcs = fetch_live(Path(td))
                     data = build(folder, hrac, False, srcs)
-                except ScopeError:
+                except Exception:  # noqa: BLE001 - print diagnostics for any live failure, then re-raise
                     if (Path(td) / "ppis").exists():
                         print("Extracted EPA files:\n" + inventory(Path(td) / "ppis"), file=sys.stderr)
                     raise
