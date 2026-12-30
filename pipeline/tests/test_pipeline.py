@@ -49,9 +49,39 @@ def test_cancelled_status_and_dates(data):
 def test_reg_number_company_cas_sites_pests(data):
     p = next(p for p in data["products"] if "Auxin" in p["name"])
     assert p["reg"] == "99999-3" and p["companyNo"] == "99999" and p["company"] == "SAMPLE AGRO COMPANY A"
-    assert p["pplsUrl"].endswith("P102_REG_NUM:99999-3")
+    assert "pplsUrl" not in p  # derived in the app from meta.pplsRecordUrl, to keep the file small
+    assert data["meta"]["pplsRecordUrl"].format(reg=p["reg"]).endswith("P102_REG_NUM:99999-3")
     assert p["ais"][0]["cas"] == "104040-79-1"
-    assert p["sites"] == ["Corn (field)", "Fallow cropland"] and p["pests"] == ["Annual broadleaf weeds"]
+    v = data["vocab"]
+    assert all(isinstance(i, int) for i in p["sites"] + p["pests"])
+    assert [v["sites"][i] for i in p["sites"]] == ["Corn (field)", "Fallow cropland"] and [v["pests"][i] for i in p["pests"]] == ["Annual broadleaf weeds"]
+
+
+def test_alternate_brand_names(data):
+    gly = next(p for p in data["products"] if "Glyphosate" in p["name"])
+    assert gly["alts"] == ["Sample Brand Glyphosate Pro"]  # Inactive name excluded, caps title-cased
+    assert next(p for p in data["products"] if "Triple" in p["name"])["alts"] == ["Corn Triple Shot"]
+    assert not any("Fungicide Brand" in a for p in data["products"] for a in p["alts"])  # non-herbicide's alt names not loaded
+    assert next(p for p in data["products"] if "Auxin" in p["name"])["alts"] == []
+
+
+def test_hrac_blank_group_is_filled_from_block_above(tmp_path):
+    """Merged cells in the workbook leave the group blank on later rows of a block."""
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Molecular Structure", "Active", "Mode of Action", "Chemical Class", "HRAC"])
+    ws.append([None, "clethodim", "Inhibition of ACCase", "Cyclohexanedione", 1])
+    ws.append([None, "fluazifop-P-butyl", None, "Aryloxyphenoxypropionate", None])
+    ws.append([None, "quizalofop-P-ethyl", None, "Aryloxyphenoxypropionate", None])
+    ws.append([None, "glyphosate", "Inhibition of EPSP synthase", "Glycine", 9])
+    path = tmp_path / "h.xlsx"
+    wb.save(path)
+    h = bd.load_hrac(path)
+    assert h["fluazifop-p-butyl"]["moa"] == ["1"] and h["fluazifop-p-butyl"]["desc"] == "Inhibition of ACCase"
+    assert h["quizalofop-p-ethyl"]["moa"] == ["1"] and h["glyphosate"]["moa"] == ["9"]
+    assert bd.HRAC_STATS["filled"] == 2
 
 
 def test_sample_flag_and_no_unmatched(data):

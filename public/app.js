@@ -46,7 +46,7 @@ function filtered() {
     (!S.company || p.company === S.company) &&
     (!S.site || p.sites.includes(S.site)) &&
     (!S.rup || String(p.rup) === S.rup) &&
-    (!q || [p.name, p.reg, p.company, ...p.ais.map((a) => a.name + " " + a.cas), ...p.pests].join(" ").toLowerCase().includes(q)));
+    (!q || [p.name, ...p.alts, p.reg, p.company, ...p.ais.map((a) => a.name + " " + a.cas), ...p.pests].join(" ").toLowerCase().includes(q)));
   const k = { name: (a, b) => a.name.localeCompare(b.name), reg: (a, b) => a.reg.localeCompare(b.reg, undefined, { numeric: true }), date: (a, b) => (b.regDate || "").localeCompare(a.regDate || "") };
   return r.sort(k[S.sort] || k.name);
 }
@@ -70,6 +70,7 @@ const FIELDS = [
   { id: "moa", label: "HRAC groups", sets: "mse", html: (p) => esc(p.moa.join(", ") || "Not classified"), csv: (p) => p.moa.join("; ") },
   { id: "wssa", label: "Legacy WSSA groups", sets: "e", html: (p) => esc(wssaOf(p).join(", ") || "—"), csv: (p) => wssaOf(p).join("; ") },
   { id: "moaDesc", label: "Mode-of-action descriptions", sets: "e", html: (p) => p.moa.map((c) => `${esc(c)}: ${esc(moaDesc(c) || "—")}`).join("<br>") || "—", csv: (p) => p.moa.map((c) => `${c}: ${moaDesc(c)}`).join("; ") },
+  { id: "alts", label: "Also sold as (brand names)", sets: "e", html: (p) => esc(p.alts.join("; ") || "—"), csv: (p) => p.alts.join("; ") },
   { id: "sites", label: "Registered use sites", sets: "se", html: (p) => esc(p.sites.join("; ") || "—"), csv: (p) => p.sites.join("; ") },
   { id: "pests", label: "Target pests", sets: "se", html: (p) => esc(p.pests.join("; ") || "—"), csv: (p) => p.pests.join("; ") },
   { id: "epa", label: "EPA label record link", sets: "e", html: (p) => esc(p.pplsUrl), csv: (p) => p.pplsUrl },
@@ -243,7 +244,7 @@ function detail(reg) {
   const p = byReg(reg); if (!p) return;
   $("#dlg").innerHTML = `<div class="dbody"><div class="dhead"><div><h2>${esc(p.name)}</h2><div class="meta">EPA Reg. No. ${esc(p.reg)}</div></div><button class="btn sm" data-a="close" aria-label="Close">✕</button></div>
   <div style="margin-top:8px">${p.status === "Cancelled" ? '<span class="chip canc">Cancelled ' + fmtDate(p.canDate) + "</span>" : '<span class="chip">Active</span>'}${p.rup ? '<span class="chip rup">Restricted use</span>' : ""}${moaChips(p)}</div>
-  <dl><dt>Company</dt><dd>${esc(p.company)} (${esc(p.companyNo)})</dd><dt>Registered</dt><dd>${fmtDate(p.regDate)}</dd><dt>Formulation</dt><dd>${esc(p.form || "—")}</dd><dt>Toxicity</dt><dd>${esc(p.tox || "—")}</dd>
+  <dl>${p.alts.length ? `<dt>Also sold as</dt><dd>${esc(p.alts.join("; "))}</dd>` : ""}<dt>Company</dt><dd>${esc(p.company)} (${esc(p.companyNo)})</dd><dt>Registered</dt><dd>${fmtDate(p.regDate)}</dd><dt>Formulation</dt><dd>${esc(p.form || "—")}</dd><dt>Toxicity</dt><dd>${esc(p.tox || "—")}</dd>
   <dt>Active ingredients</dt><dd>${p.ais.map((a) => `${esc(a.name)}${a.pct != null ? ` — ${a.pct}%` : ""}${a.cas ? ` <span class="meta">CAS ${esc(a.cas)}</span>` : ""}${a.moa.length ? ` <span class="chip moa">${esc(a.moa.join(", "))}</span>` : ""}`).join("<br>") || "—"}</dd>
   <dt>Registered sites</dt><dd>${esc(p.sites.join("; ") || "—")}</dd><dt>Target pests</dt><dd>${esc(p.pests.join("; ") || "—")}</dd></dl>
   <p><a class="btn pri" style="text-decoration:none;display:inline-block" href="${esc(p.pplsUrl)}" target="_blank" rel="noopener">Open EPA label record (PPLS) ↗</a>
@@ -339,7 +340,14 @@ addEventListener("hashchange", () => { readHash(); render(); });
 async function init() {
   try {
     const get = (n) => fetch(`data/${n}.json`).then((r) => { if (!r.ok) throw new Error(`${n}.json: HTTP ${r.status}`); return r.json(); });
-    const [products, ingredients, moa, meta] = await Promise.all(["products", "ingredients", "moa", "meta"].map(get));
+    const [products, ingredients, moa, meta, vocab] = await Promise.all(["products", "ingredients", "moa", "meta", "vocab"].map(get));
+    // sites/pests are stored as integer ids into vocab.json (keeps the data file small); expand them here
+    for (const p of products) {
+      p.sites = p.sites.map((i) => vocab.sites[i]);
+      p.pests = p.pests.map((i) => vocab.pests[i]);
+      p.alts = p.alts || [];
+      p.pplsUrl = meta.pplsRecordUrl.replace("{reg}", p.reg);
+    }
     D = { products, ingredients, moa, meta };
   } catch (err) {
     $("#main").innerHTML = `<div class="panel"><h2>Could not load data</h2><p>${esc(err.message)}</p><p>Serve this folder over HTTP (for example <code>python3 -m http.server -d public</code>) and make sure <code>public/data/*.json</code> exists. Opening index.html directly from disk blocks the data files.</p></div>`;

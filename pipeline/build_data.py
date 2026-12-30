@@ -20,8 +20,10 @@ or the result looks implausible, so a changed EPA/HRAC format never publishes ba
 from __future__ import annotations
 
 import argparse
+import collections
 import csv
 import datetime as dt
+import difflib
 import io
 import json
 import re
@@ -58,11 +60,12 @@ LAYOUTS: dict[str, list[tuple[str, int, int]]] = {
     "PRODSITE": [("REG_NR", 1, 11), ("SITE_CODE", 12, 20)],
     "PESTNAME": [("PEST_CODE", 1, 9), ("PEST_DESC", 10, 109)],
     "PRODPEST": [("REG_NR", 1, 11), ("PEST_CODE", 12, 20)],
+    "ALT_PROD_NM": [("REG_NR", 1, 11), ("ALT_NAME", 12, 81), ("ALT_TYPE", 82, 91)],
 }
 # One numeric key per table, checked on the first rows to catch a changed layout early.
 NUMERIC_KEY = {"PRODUCT": "REG_NR", "FORMULA": "REG_NR", "PRODTYPE": "REG_NR", "TYPENAME": "TYPE_CODE", "CHEMNAME": "PC_CODE",
                "CHEMCAS": "PC_CODE", "COMPANY": "CO_NR", "FORMNAME": "FORM_CODE", "SITENAME": "SITE_CODE",
-               "PRODSITE": "REG_NR", "PRODPEST": "REG_NR"}
+               "PRODSITE": "REG_NR", "PRODPEST": "REG_NR", "ALT_PROD_NM": "REG_NR"}
 TOX = {"0": "None", "1": "Danger", "2": "Warning", "3": "Caution"}  # TOX_CODE vocabulary from the dictionary
 # CNAME_TYPE preference for the display name (best first); "Trade" names are never used for display or matching.
 NAME_PREF = ["ANSI", "ISO", "BSI", "Other Common", "WASSA", "WSSA", "ESA", "CSA", "ICPC", "JMAF", "MAFJ", "ESJ", "FCH",
@@ -211,6 +214,9 @@ def norm_ai(name: str) -> str:
     return s
 
 
+HRAC_STATS: dict[str, int] = {}
+
+
 def load_hrac(path: Path) -> dict[str, dict]:
     """Return {normalized active name: {moa:[...], wssa:..., desc:...}}."""
     if path.suffix.lower() in (".xlsx", ".xlsm"):
@@ -256,14 +262,27 @@ def load_hrac(path: Path) -> dict[str, dict]:
         return re.sub(r"\s+", " ", str(v if v is not None else "")).strip()
 
     out: dict[str, dict] = {}
+    last = {"moa": "", "wssa": "", "desc": ""}
+    HRAC_STATS.update(rows=0, filled=0, skipped_blank=0)
     for r in body:
         ai = cell(r.get(c_ai))
-        moa = re.sub(r"\(.*?\)", " ", cell(r.get(c_moa)))
-        if not ai or not moa.strip():
+        moa_raw = cell(r.get(c_moa))
+        wssa = cell(r.get(c_wssa)) if c_wssa else ""
+        desc = cell(r.get(c_desc)) if c_desc else ""
+        if moa_raw:  # a row that states its group starts/continues a block
+            last = {"moa": moa_raw, "wssa": wssa, "desc": desc}
+        elif ai and last["moa"]:  # merged cells: later rows in a block leave the group blank, so carry it down
+            moa_raw, wssa, desc = last["moa"], wssa or last["wssa"], desc or last["desc"]
+            HRAC_STATS["filled"] += 1
+        if not ai:
+            continue
+        HRAC_STATS["rows"] += 1
+        moa = re.sub(r"\(.*?\)", " ", moa_raw)
+        if not moa.strip():
+            HRAC_STATS["skipped_blank"] += 1
             continue
         codes = [m.strip() for m in re.split(r"[,/;&]| and ", moa) if m.strip()]
-        entry = {"moa": codes, "wssa": cell(r.get(c_wssa)) if c_wssa else "", "desc": cell(r.get(c_desc)) if c_desc else ""}
-        out[norm_ai(ai)] = entry
+        out[norm_ai(ai)] = {"moa": codes, "wssa": wssa, "desc": desc}
     if len(out) < SCOPE["min_hrac_actives"] and not SCOPE.get("allow_small"):
         raise ScopeError(f"Only {len(out)} HRAC actives parsed - expected >= {SCOPE['min_hrac_actives']}")
     return out
@@ -329,10 +348,24 @@ def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> d
         if r["REG_NR"] in present:
             by_pest.setdefault(r["REG_NR"], set()).add(pests.get(r["PEST_CODE"], r["PEST_CODE"]))
 
+    alts: dict[str, list[str]] = {}
+    alt_types: collections.Counter = collections.Counter()
+    for r in iter_table(folder, "ALT_PROD_NM"):
+        if r["REG_NR"] not in present:
+            continue
+        alt_types[r["ALT_TYPE"]] += 1
+        if not r["ALT_NAME"] or "inactive" in r["ALT_TYPE"].lower():
+            continue
+        nm = smart_title(r["ALT_NAME"])
+        lst = alts.setdefault(r["REG_NR"], [])
+        if nm not in lst:
+            lst.append(nm)
+    print(f"ALT_PROD_NM: {sum(alt_types.values()):,} rows for herbicides; types {dict(alt_types.most_common(6))}; {len(alts):,} products have brand/alternate names")
     print(f"EPA parsed: {len(herb_regs):,} herbicide registrations, {len(products_raw):,} product rows, {len(ai_rows):,} with ingredients, "
           f"{len(pcs):,} distinct ingredients, {len(sites):,} site codes, {len(pests):,} pest codes, {len(companies):,} companies")
     hrac = load_hrac(hrac_path)  # loaded after the EPA tables so one run reveals problems on both sides
     print(f"HRAC parsed: {len(hrac):,} actives; groups: {sorted({c for v in hrac.values() for c in v['moa']}, key=lambda x: (len(x), x))}")
+    print(f"HRAC rows: {HRAC_STATS.get('rows', 0)} with an active name, {HRAC_STATS.get('filled', 0)} had a blank group filled from the row above, {HRAC_STATS.get('skipped_blank', 0)} left without a group")
 
     def pick_name(pc: str) -> str:
         lst = [(t, n) for t, n in names.get(pc, []) if n]
@@ -380,14 +413,22 @@ def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> d
             "form": forms.get(code(r["FORM_CODE"]), ""),
             "ais": ais,
             "moa": sorted({c for a in ais for c in a["moa"]}, key=lambda x: (len(x), x)),
-            "sites": sorted(by_site.get(reg, [])),
+            "alts": alts.get(reg, [])[:15],
+            "sites": sorted(by_site.get(reg, [])),   # names for now; encoded to vocab ids below
             "pests": sorted(by_pest.get(reg, [])),
-            "pplsUrl": PPLS_RECORD.format(reg=disp),
         })
 
     if len(products) < SCOPE["min_products"] and not SCOPE.get("allow_small"):
         raise ScopeError(f"Only {len(products)} herbicide products found - expected >= {SCOPE['min_products']}")
     products.sort(key=lambda p: (p["name"].lower(), p["reg"]))
+
+    # Dictionary-encode sites and pests: they are long strings repeated across thousands of products
+    # and were ~80% of the file. The app expands them from vocab.json on load.
+    vocab = {"sites": sorted({x for p in products for x in p["sites"]}), "pests": sorted({x for p in products for x in p["pests"]})}
+    for k in ("sites", "pests"):
+        idx = {name: i for i, name in enumerate(vocab[k])}
+        for p in products:
+            p[k] = sorted(idx[name] for name in p[k])
 
     ing: dict[str, dict] = {}
     for p in products:
@@ -418,8 +459,15 @@ def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> d
         "approximateMoa": sorted(approx),
         "sources": sources,
         "pplsSearchUrl": PPLS_SEARCH,
+        "pplsRecordUrl": PPLS_RECORD,
     }
-    return {"products": products, "ingredients": ingredients, "moa": moa, "meta": meta}
+    # Diagnostics: what failed to match HRAC among ACTIVE products, with the closest HRAC names
+    miss = collections.Counter(a["name"] for p in products if p["status"] == "Active" for a in p["ais"] if not a["moa"])
+    keys = list(hrac)
+    print("Top unmatched active ingredients -> closest HRAC names:")
+    for name, k in miss.most_common(30):
+        print(f"  {k:4} {name[:70]!r} -> {difflib.get_close_matches(norm_ai(name), keys, n=3, cutoff=0.6)}")
+    return {"products": products, "ingredients": ingredients, "moa": moa, "vocab": vocab, "meta": meta}
 
 
 def write_out(data: dict, out: Path) -> None:

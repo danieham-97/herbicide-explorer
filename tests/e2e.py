@@ -23,6 +23,8 @@ with sync_playwright() as p:
     check("All status = 6 cards", pg.locator(".card").count() == 6)
     pg.fill("#q", "atrazine")
     check("search by ingredient", pg.locator(".card").count() == 1 and "Triple" in pg.inner_text("#results"))
+    pg.fill("#q", "sample brand glyphosate")
+    check("brand name search (alt names)", pg.locator(".card").count() == 1, pg.locator(".card").count())
     pg.fill("#q", "")
     pg.select_option('[data-f="moa"]', "4")
     check("filter HRAC 4 (auxin)", pg.locator(".card").count() == 1)

@@ -75,4 +75,10 @@ write("SITENAME", [row((s, 9, "n"), (d, 100, "c")) for s, d in [(10000001, "Corn
 write("PRODSITE", [row((P[k], 11, "n"), (s, 9, "n")) for k, s in [("gly", 10000003), ("mix", 10000001), ("aux", 10000001), ("aux", 10000003), ("pre", 10000002), ("gra", 10000002)]])
 write("PESTNAME", [row((s, 9, "c"), (d, 100, "c")) for s, d in [("050000001", "Annual broadleaf weeds"), ("050000002", "Annual grasses"), ("050000003", "Perennial weeds")]])
 write("PRODPEST", [row((P[k], 11, "n"), (s, 9, "c")) for k, s in [("gly", "050000001"), ("gly", "050000002"), ("gly", "050000003"), ("mix", "050000001"), ("mix", "050000002"), ("aux", "050000001"), ("pre", "050000001"), ("gra", "050000002")]])
+write("ALT_PROD_NM", [
+    row((P["gly"], 11, "n"), ("SAMPLE BRAND GLYPHOSATE PRO", 70, "c"), ("Active", 10, "c")),
+    row((P["gly"], 11, "n"), ("OLD DISCONTINUED NAME", 70, "c"), ("Inactive", 10, "c")),
+    row((P["mix"], 11, "n"), ("CORN TRIPLE SHOT", 70, "c"), ("Active", 10, "c")),
+    row((P["fun"], 11, "n"), ("SOME FUNGICIDE BRAND", 70, "c"), ("Active", 10, "c")),
+])
 print("fixtures written to", OUT)

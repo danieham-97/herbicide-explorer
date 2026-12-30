@@ -82,7 +82,8 @@ def test_live_path_end_to_end(mock, tmp_path):
     data = bd.build(folder, hrac, False, srcs)
     assert data["meta"]["sample"] is False and len(data["products"]) == 6
     triple = next(p for p in data["products"] if "Triple" in p["name"])
-    assert triple["moa"] == ["5", "15", "27"] and triple["pests"] == ["Annual broadleaf weeds", "Annual grasses"]
+    assert triple["moa"] == ["5", "15", "27"] and [data["vocab"]["pests"][i] for i in triple["pests"]] == ["Annual broadleaf weeds", "Annual grasses"]
+    assert triple["alts"] == ["Corn Triple Shot"]
     assert "WITHOUT" in srcs[1]["url"]  # prefers the lighter list, found despite having no .xlsx extension
 
 

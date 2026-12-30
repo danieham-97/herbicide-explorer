@@ -1,0 +1,4 @@
+09999900001SAMPLE BRAND GLYPHOSATE PRO                                           Active    
+09999900001OLD DISCONTINUED NAME                                                 Inactive  
+09999900002CORN TRIPLE SHOT                                                      Active    
+09999800003SOME FUNGICIDE BRAND                                                  Active    

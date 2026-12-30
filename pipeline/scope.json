@@ -1,9 +1,25 @@
 {
   "ppis_page": "https://www.epa.gov/pesticides/PPISdata",
   "ppis_base": "https://www3.epa.gov/pesticides/PPISdata/{stem}.zip",
-  "ppis_zips": ["product", "formula", "prodtype", "prodsite", "prodpest", "company", "chemname", "chemcas", "pestname", "formname", "typename", "sitename"],
+  "ppis_zips": [
+    "product",
+    "formula",
+    "prodtype",
+    "prodsite",
+    "prodpest",
+    "company",
+    "chemname",
+    "chemcas",
+    "pestname",
+    "formname",
+    "typename",
+    "sitename",
+    "alt_prod_nm"
+  ],
   "hrac_page": "https://hracglobal.com/tools/2024-hrac-global-herbicide-moa-classification",
-  "hrac_fallback_urls": ["https://hracglobal.com/getdoc.php?file=2026-Herbicide-MoA-Classification-Master-List-with-Molecular-Structures.xlsx"],
+  "hrac_fallback_urls": [
+    "https://hracglobal.com/getdoc.php?file=2026-Herbicide-MoA-Classification-Master-List-with-Molecular-Structures.xlsx"
+  ],
   "type_pattern": "herbicide",
   "min_products": 500,
   "min_hrac_actives": 100
