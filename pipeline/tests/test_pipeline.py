@@ -48,7 +48,7 @@ def test_cancelled_status_and_dates(data):
 
 def test_reg_number_company_cas_sites_pests(data):
     p = next(p for p in data["products"] if "Auxin" in p["name"])
-    assert p["reg"] == "99999-3" and p["companyNo"] == "99999" and p["company"] == "SAMPLE AGRO COMPANY A"
+    assert p["reg"] == "99999-3" and p["companyNo"] == "99999" and p["company"] == "Sample Agro Company A"
     assert "pplsUrl" not in p  # derived in the app from meta.pplsRecordUrl, to keep the file small
     assert data["meta"]["pplsRecordUrl"].format(reg=p["reg"]).endswith("P102_REG_NUM:99999-3")
     assert p["ais"][0]["cas"] == "104040-79-1"
@@ -222,3 +222,13 @@ def test_hrac_enantiomer_and_alias_matching():
     assert bd.match_moa([q], h)[0] == {"moa": ["1"]}
     assert bd.match_moa(["2-Ethylhexyl (R)-2-(2,4-dichlorophenoxy)propionate"], h)[0] == {"moa": ["4"]}
     assert bd.match_moa(["Chloropicrin"], h)[0] is None  # genuinely not a herbicide MoA: stays unclassified
+
+
+def test_company_names_are_tidied():
+    assert bd.smart_company("SCOTTS COMPANY, THE") == "Scotts Company, The"
+    assert bd.smart_company("PBI/GORDON CORPORATION") == "PBI/Gordon Corporation"
+    assert bd.smart_company("CORTEVA AGRISCIENCE, LLC") == "Corteva Agriscience, LLC"
+    assert bd.smart_company("J. R. SIMPLOT COMPANY") == "J. R. Simplot Company"
+    assert bd.smart_company("BASF CORPORATION") == "BASF Corporation"
+    assert bd.smart_company("Already Mixed Case Inc") == "Already Mixed Case Inc"
+    assert bd.smart_company("EAU CLAIRE CO-OP OIL COMPANY") == "Eau Claire Co-Op Oil Company"

@@ -5,10 +5,10 @@ const MAX_SEL = 8, MAX_COMPARE = 4;
 const TABS = [["products", "Products"], ["ingredients", "Ingredients"], ["moa", "Modes of action"], ["labels", "Labels"], ["reports", "Reports"], ["about", "Sources & about"]];
 
 let D = { products: [], ingredients: [], moa: [], meta: {} };
-const S = { tab: "products", q: "", status: "Active", moa: "", company: "", site: "", rup: "", sort: "name", sel: [], sub: "compare", size: "4x6", labels: {}, plan: {}, preset: "std", fieldList: [], res: true, labelCas: false };
+const S = { tab: "products", q: "", status: "Active", moa: "", company: "", site: "", rup: "", sort: "auto", browse: "", sel: [], sub: "compare", size: "4x6", labels: {}, plan: {}, preset: "std", fieldList: [], res: true, labelCas: false };
 
 // ---------------------------------------------------------------- URL state
-const KEYS = ["tab", "q", "status", "moa", "company", "site", "rup", "sort", "sub", "size", "preset"];
+const KEYS = ["tab", "q", "status", "moa", "company", "site", "rup", "sort", "browse", "sub", "size", "preset"];
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   KEYS.forEach((k) => p.has(k) && (S[k] = p.get(k)));
@@ -20,7 +20,7 @@ function readHash() {
 }
 function writeHash() {
   const p = new URLSearchParams();
-  const def = { tab: "products", q: "", status: "Active", moa: "", company: "", site: "", rup: "", sort: "name", sub: "compare", size: "4x6", preset: "std" };
+  const def = { tab: "products", q: "", status: "Active", moa: "", company: "", site: "", rup: "", sort: "auto", browse: "", sub: "compare", size: "4x6", preset: "std" };
   KEYS.forEach((k) => S[k] !== def[k] && p.set(k, S[k]));
   if (S.preset === "custom") p.set("fields", S.fieldList.join(","));
   if (!S.res) p.set("res", "0");
@@ -38,17 +38,36 @@ const fmtDate = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString(undefin
 const uniq = (a) => [...new Set(a)].sort((x, y) => String(x).localeCompare(String(y), undefined, { numeric: true }));
 const moaDesc = (c) => D.moa.find((g) => g.code === c)?.desc || "";
 
+const FILTER_KEYS = ["q", "moa", "company", "site", "rup"];
+// Landing = nothing searched or filtered yet: show the start page instead of a 5,000-card list.
+const isLanding = () => S.tab === "products" && !S.browse && S.status === "Active" && !FILTER_KEYS.some((k) => String(S[k]).trim());
+function relevance(p, q) {
+  const n = p.name.toLowerCase(), alts = p.alts.map((x) => x.toLowerCase());
+  if (n === q || alts.includes(q)) return 0;
+  if (n.startsWith(q)) return 1;
+  if (alts.some((x) => x.startsWith(q))) return 2;
+  if (n.includes(q)) return 3;
+  if (alts.some((x) => x.includes(q))) return 4;
+  if (p.ais.some((a) => a.name.toLowerCase().includes(q))) return 5;
+  return 6;
+}
 function filtered() {
   const q = S.q.trim().toLowerCase();
-  let r = D.products.filter((p) =>
+  const r = D.products.filter((p) =>
     (!S.status || p.status === S.status) &&
     (!S.moa || p.moa.includes(S.moa)) &&
     (!S.company || p.company === S.company) &&
     (!S.site || p.sites.includes(S.site)) &&
     (!S.rup || String(p.rup) === S.rup) &&
     (!q || [p.name, ...p.alts, p.reg, p.company, ...p.ais.map((a) => a.name + " " + a.cas), ...p.pests].join(" ").toLowerCase().includes(q)));
-  const k = { name: (a, b) => a.name.localeCompare(b.name), reg: (a, b) => a.reg.localeCompare(b.reg, undefined, { numeric: true }), date: (a, b) => (b.regDate || "").localeCompare(a.regDate || "") };
-  return r.sort(k[S.sort] || k.name);
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
+  const k = {
+    name: byName,
+    reg: (a, b) => a.reg.localeCompare(b.reg, undefined, { numeric: true }),
+    date: (a, b) => (b.regDate || "").localeCompare(a.regDate || ""),
+    auto: q ? (a, b) => relevance(a, q) - relevance(b, q) || (a.status === b.status ? 0 : a.status === "Active" ? -1 : 1) || byName(a, b) : byName,
+  };
+  return r.sort(k[S.sort] || k.auto);
 }
 
 // ------------------------------------------------------------ report fields
@@ -83,33 +102,76 @@ const resSection = () => (S.res ? `<h3>Resistance-management resources</h3><ul>
   <li>Local resistance patterns and recommendations: your state university extension service.</li></ul>` : "");
 
 // -------------------------------------------------------------------- views
+const POPULAR = ["glyphosate", "2,4-D", "dicamba", "atrazine", "glufosinate", "mesotrione", "S-metolachlor", "clethodim", "paraquat", "sulfentrazone", "pendimethalin", "metribuzin"];
+let shown = 60;
+const opt = (v, cur, lbl) => `<option value="${esc(v)}" ${cur === v ? "selected" : ""}>${esc(lbl ?? v)}</option>`;
+const FILTER_LABELS = { q: (v) => `“${v}”`, moa: (v) => `Group ${v}`, company: (v) => v, site: (v) => v, rup: (v) => (v === "true" ? "Restricted use only" : "Not restricted use"), status: (v) => (v ? v + " only" : "") };
+
 function viewProducts() {
-  const list = filtered();
-  const opt = (v, cur, lbl) => `<option value="${esc(v)}" ${cur === v ? "selected" : ""}>${esc(lbl ?? v)}</option>`;
+  const landing = isLanding();
+  return `<div data-mode="${landing ? "landing" : "results"}">${heroPanel(landing)}${landing ? landingBody() : resultsBody()}</div>`;
+}
+function heroPanel(landing) {
+  const active = D.products.filter((p) => p.status === "Active").length;
+  return `<section class="hero panel">
+    <h2>${landing ? "Find, compare and label EPA-registered herbicides" : "Search herbicide products"}</h2>
+    ${landing ? `<p class="lede">Search by brand name, EPA Reg. No., active ingredient, CAS number, company or target pest. Modes of action come from HRAC.</p>` : ""}
+    <label class="bigsearch"><span class="sr">Search products</span><input id="q" type="search" value="${esc(S.q)}" placeholder="Try “Enlist One”, atrazine, 100-1234 or waterhemp" autocomplete="off"></label>
+    ${landing ? `<div class="stats"><span><b>${active.toLocaleString()}</b> active products</span><span><b>${D.products.length.toLocaleString()}</b> incl. cancelled</span><span><b>${D.ingredients.length.toLocaleString()}</b> active ingredients</span><span><b>${D.moa.length}</b> HRAC groups</span>${D.meta.generated ? `<span>Data updated <b>${esc(fmtDate(D.meta.generated.slice(0, 10)))}</b></span>` : ""}</div>` : ""}
+  </section>`;
+}
+function landingBody() {
+  const act = D.products.filter((p) => p.status === "Active");
+  const pop = POPULAR.map((t) => [t, act.filter((p) => p.ais.some((a) => a.name.toLowerCase().includes(t.toLowerCase()))).length]).filter(([, n]) => n);
+  const counts = {}; act.forEach((p) => p.moa.forEach((m) => (counts[m] = (counts[m] || 0) + 1)));
+  const groups = D.moa.filter((g) => counts[g.code]);
+  return `<section class="steps">
+      <div><span class="n">1</span><b>Find products</b><p>Search or filter by mode of action, use site or company.</p></div>
+      <div><span class="n">2</span><b>Select up to ${MAX_SEL}</b><p>Add products to compare, label or report on.</p></div>
+      <div><span class="n">3</span><b>Print or download</b><p>Reference labels, comparison and rotation reports, CSV.</p></div>
+    </section>
+    ${pop.length ? `<section class="block"><h3>Popular active ingredients</h3><div class="chips">${pop.map(([t, n]) => `<button class="chipbtn" data-a="search" data-v="${esc(t)}">${esc(t)} <span>${n}</span></button>`).join("")}</div></section>` : ""}
+    <section class="block"><h3>Browse by mode of action</h3><p class="meta">HRAC groups with at least one active product. Rotating effective modes of action is a core resistance-management practice.</p>
+      <div class="tiles">${groups.map((g) => `<button class="tile" data-a="bymoa" data-v="${esc(g.code)}"><span class="chip moa">Group ${esc(g.code)}</span><b>${esc(g.desc)}</b><span class="meta">${counts[g.code].toLocaleString()} active product${counts[g.code] === 1 ? "" : "s"}</span></button>`).join("")}</div></section>
+    <p class="center"><button class="btn pri" data-a="browse">Browse all ${act.length.toLocaleString()} active products</button> <button class="btn" data-a="tab" data-v="labels">Make a label</button> <button class="btn" data-a="tab" data-v="reports">Build a report</button></p>`;
+}
+function activeFilterChips() {
+  const out = [];
+  for (const k of ["q", "moa", "company", "site", "rup"]) if (String(S[k]).trim() && k !== "q") out.push([k, FILTER_LABELS[k](S[k])]);
+  if (S.status !== "Active") out.push(["status", S.status ? FILTER_LABELS.status(S.status) : "Active + cancelled"]);
+  return out.map(([k, l]) => `<button class="chipbtn on" data-a="clearf" data-v="${k}" title="Remove this filter">${esc(l)} ✕</button>`).join("");
+}
+function resultsBody() {
   const moas = uniq(D.products.flatMap((p) => p.moa));
-  return `<div class="panel"><div class="filters">
-    <label class="f wide">Search name, EPA reg. no., ingredient, CAS, company, pest<input id="q" type="search" value="${esc(S.q)}" placeholder="e.g. atrazine, 100-1234, waterhemp"></label>
-    <label class="f">Status<select data-f="status">${opt("", S.status, "All")}${opt("Active", S.status)}${opt("Cancelled", S.status)}</select></label>
-    <label class="f">HRAC group<select data-f="moa">${opt("", S.moa, "Any")}${moas.map((m) => opt(m, S.moa, "Group " + m)).join("")}</select></label>
-    <label class="f">Company<select data-f="company">${opt("", S.company, "Any")}${uniq(D.products.map((p) => p.company)).map((c) => opt(c, S.company)).join("")}</select></label>
-    <label class="f">Use site<select data-f="site">${opt("", S.site, "Any")}${uniq(D.products.flatMap((p) => p.sites)).map((c) => opt(c, S.site)).join("")}</select></label>
-    <label class="f">Restricted use<select data-f="rup">${opt("", S.rup, "Any")}${opt("true", S.rup, "RUP only")}${opt("false", S.rup, "Not RUP")}</select></label>
-  </div>
-  <div class="bar"><span id="count">${list.length.toLocaleString()} of ${D.products.length.toLocaleString()} products</span>
-    <span><label>Sort <select data-f="sort" style="width:auto">${opt("name", S.sort, "Name")}${opt("reg", S.sort, "EPA Reg. No.")}${opt("date", S.sort, "Newest registered")}</select></label>
-    <button class="btn sm" data-a="csv-results">Download CSV</button> <button class="btn sm" data-a="reset">Reset</button></span></div></div>
-  <div class="grid" style="margin-top:12px" id="results">${cards(list)}</div>`;
+  const more = S.company || S.rup;
+  return `<section class="panel filterbar"><div class="filters">
+      <label class="f">Status<select data-f="status">${opt("Active", S.status, "Active products")}${opt("Cancelled", S.status, "Cancelled")}${opt("", S.status, "All (incl. cancelled)")}</select></label>
+      <label class="f">HRAC group<select data-f="moa">${opt("", S.moa, "Any group")}${moas.map((m) => opt(m, S.moa, "Group " + m + " · " + (moaDesc(m) || "").slice(0, 38))).join("")}</select></label>
+      <label class="f">Use site<select data-f="site">${opt("", S.site, "Any site")}${uniq(D.products.flatMap((p) => p.sites)).map((c) => opt(c, S.site)).join("")}</select></label>
+    </div>
+    <details class="more" ${more ? "open" : ""}><summary>More filters</summary><div class="filters two3">
+      <label class="f">Company<select data-f="company">${opt("", S.company, "Any company")}${uniq(D.products.map((p) => p.company)).map((c) => opt(c, S.company)).join("")}</select></label>
+      <label class="f">Restricted use<select data-f="rup">${opt("", S.rup, "Any")}${opt("true", S.rup, "Restricted-use only")}${opt("false", S.rup, "Not restricted-use")}</select></label>
+    </div></details>
+    <div id="chipsrow" class="chips">${activeFilterChips()}</div></section>
+  <div class="bar"><span id="count"></span>
+    <span><label>Sort <select data-f="sort" style="width:auto">${opt("auto", S.sort, S.q.trim() ? "Best match" : "Name A–Z")}${opt("name", S.sort, "Name A–Z")}${opt("reg", S.sort, "EPA Reg. No.")}${opt("date", S.sort, "Newest registered")}</select></label>
+    <button class="btn sm" data-a="csv-results">Download CSV</button> <button class="btn sm" data-a="reset">Start over</button></span></div>
+  <div class="grid" id="results">${cards(filtered())}</div>`;
 }
 function cards(list) {
-  if (!list.length) return `<div class="empty panel" style="grid-column:1/-1">No products match these filters.</div>`;
-  return list.slice(0, 120).map((p) => `<article class="card">
+  const n = list.length;
+  setTimeout(() => { const c = $("#count"); if (c) c.textContent = `${n.toLocaleString()} product${n === 1 ? "" : "s"}${S.status === "Active" ? " (active)" : ""}`; });
+  if (!n) return `<div class="empty panel" style="grid-column:1/-1">No products match. Try fewer words or remove a filter above.</div>`;
+  return list.slice(0, shown).map((p) => `<article class="card">
     <h3>${esc(p.name)}</h3>
+    ${p.alts.length ? `<div class="meta">Also sold as: ${esc(p.alts.slice(0, 3).join(", "))}${p.alts.length > 3 ? ` +${p.alts.length - 3} more` : ""}</div>` : ""}
     <div class="meta">EPA Reg. No. ${esc(p.reg)} · ${esc(p.company)}</div>
     <div>${p.status === "Cancelled" ? '<span class="chip canc">Cancelled</span>' : ""}${p.rup ? '<span class="chip rup">RUP</span>' : ""}${moaChips(p)}</div>
     <div class="meta">${aiText(p)}</div>
     <div class="row"><button class="btn sm" data-a="detail" data-r="${esc(p.reg)}">Details</button>
       <button class="btn sm ${S.sel.includes(p.reg) ? "on" : ""}" data-a="toggle" data-r="${esc(p.reg)}">${S.sel.includes(p.reg) ? "✓ Selected" : "+ Select"}</button></div></article>`).join("")
-    + (list.length > 120 ? `<div class="empty" style="grid-column:1/-1">Showing the first 120. Narrow the search to see more.</div>` : "");
+    + (n > shown ? `<div class="empty" style="grid-column:1/-1">Showing ${shown} of ${n.toLocaleString()}. <button class="btn" data-a="more">Show ${Math.min(60, n - shown)} more</button> or narrow the search.</div>` : "");
 }
 
 function viewIngredients() {
@@ -282,10 +344,18 @@ function render() {
     <button class="btn" data-a="tab" data-v="labels">Make labels</button><button class="btn pri" data-a="tab" data-v="reports">Build report</button><button class="btn sm" data-a="clear">Clear</button>`;
   writeHash();
 }
-function refreshResults() {
-  const list = filtered();
-  $("#results").innerHTML = cards(list);
-  $("#count").textContent = `${list.length.toLocaleString()} of ${D.products.length.toLocaleString()} products`;
+// Re-render only the result list while typing. If the page switches between the start page and results, re-render fully and keep the caret.
+function refreshResults(keepFocus) {
+  const mode = isLanding() ? "landing" : "results";
+  if ($("#main > [data-mode]")?.dataset.mode !== mode) {
+    shown = 60; render();
+    if (keepFocus) { const i = $("#q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+    return;
+  }
+  shown = 60;
+  $("#results").innerHTML = cards(filtered());
+  $("#chipsrow").innerHTML = activeFilterChips();
+  const sortSel = $('[data-f="sort"]'); if (sortSel) sortSel.options[0].text = S.q.trim() ? "Best match" : "Name A–Z";
   writeHash();
 }
 function toggle(reg) {
@@ -305,10 +375,14 @@ document.addEventListener("click", (e) => {
   else if (a === "toggle") { toggle(r); if ($("#dlg").open) { $("#dlg").close(); } }
   else if (a === "close") $("#dlg").close();
   else if (a === "clear") { S.sel = []; render(); }
-  else if (a === "reset") { Object.assign(S, { q: "", status: "Active", moa: "", company: "", site: "", rup: "", sort: "name" }); render(); }
+  else if (a === "reset") { Object.assign(S, { q: "", status: "Active", moa: "", company: "", site: "", rup: "", sort: "auto", browse: "" }); shown = 60; render(); scrollTo(0, 0); }
+  else if (a === "search") { Object.assign(S, { q: v, status: "Active" }); shown = 60; render(); scrollTo(0, 0); }
+  else if (a === "browse") { S.browse = "1"; shown = 60; render(); scrollTo(0, 0); }
+  else if (a === "more") { shown += 60; $("#results").innerHTML = cards(filtered()); }
+  else if (a === "clearf") { S[v] = v === "status" ? "Active" : ""; shown = 60; render(); }
   else if (a === "sub") { S.sub = v; render(); }
-  else if (a === "byai") go("products", { q: v, status: "" });
-  else if (a === "bymoa") go("products", { moa: v, q: "", status: "Active" });
+  else if (a === "byai") go("products", { q: v, status: "", moa: "", company: "", site: "", rup: "" });
+  else if (a === "bymoa") { shown = 60; go("products", { moa: v, q: "", status: "Active", company: "", site: "", rup: "", browse: "" }); }
   else if (a === "label-now") { if (!S.sel.includes(r)) S.sel.push(r); $("#dlg").close(); go("labels"); }
   else if (a === "csv-results") download("herbicide-products.csv", toCsv(productRows(filtered(), FIELDS)));
   else if (a === "preset") { S.preset = v; render(); }
@@ -318,7 +392,7 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("input", (e) => {
   const t = e.target;
-  if (t.id === "q") { S.q = t.value; S.tab === "products" ? refreshResults() : render(); if (S.tab !== "products") $("#q").focus(); }
+  if (t.id === "q") { S.q = t.value; S.tab === "products" ? refreshResults(true) : render(); if (S.tab !== "products") $("#q").focus(); }
   else if (t.dataset.l) { (S.labels[t.dataset.l] ||= {})[t.dataset.k] = t.value; $("#label-preview").innerHTML = sel().map(labelHtml).join(""); }
   else if (t.dataset.plan !== undefined) { S.plan[t.dataset.plan] = t.value; $("#report-body").innerHTML = rotationSheet(sel()); }
 });

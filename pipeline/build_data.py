@@ -205,6 +205,34 @@ def smart_title(name: str) -> str:
     return re.sub(r"[A-Z0-9][A-Z0-9.,'&/-]*", fix, name)
 
 
+COMPANY_UPPER = {"LLC", "LP", "LLP", "LLLP", "USA", "US", "UK", "BASF", "FMC", "UPL", "PBI", "AMVAC", "UAP", "DBA", "II", "III", "IV", "CPS", "KM", "RSR"}
+COMPANY_LOWER = {"OF", "AND", "DE", "DEL", "FOR", "OR"}
+
+
+def smart_company(name: str) -> str:
+    """'SCOTTS COMPANY, THE' -> 'Scotts Company, The'. Only touches all-caps names; keeps acronyms like LLC and BASF."""
+    name = name.strip()
+    if not name.isupper():
+        return name
+    out, first = [], True
+
+    def fix(m: re.Match) -> str:
+        nonlocal first
+        w = m.group(0)
+        if w in COMPANY_UPPER or len(w) == 1:
+            r = w
+        elif w in COMPANY_LOWER and not first:
+            r = w.lower()
+        elif w.startswith("MC") and len(w) > 3:
+            r = "Mc" + w[2:].capitalize()
+        else:
+            r = w.capitalize()
+        first = False
+        return r
+
+    return re.sub(r"[A-Z][A-Z']*", fix, name)
+
+
 # ------------------------------------------------------------------ HRAC / names
 def norm_ai(name: str) -> str:
     s = name.lower()
@@ -349,7 +377,7 @@ def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> d
     for r in iter_table(folder, "CHEMCAS"):
         if r["PC_CODE"] in pcs:
             cas.setdefault(r["PC_CODE"], fmt_cas(r["CAS_NR"]))
-    companies = {int(r["CO_NR"]): r["CO_NAME"] for r in iter_table(folder, "COMPANY")}
+    companies = {int(r["CO_NR"]): smart_company(r["CO_NAME"]) for r in iter_table(folder, "COMPANY")}
     forms = {code(r["FORM_CODE"]): r["FORM_DESC"] for r in iter_table(folder, "FORMNAME")}
     sites = {code(r["SITE_CODE"]): smart_title(r["SITE_DESC"]) for r in iter_table(folder, "SITENAME")}
     pests = {r["PEST_CODE"]: smart_title(r["PEST_DESC"]) for r in iter_table(folder, "PESTNAME")}
