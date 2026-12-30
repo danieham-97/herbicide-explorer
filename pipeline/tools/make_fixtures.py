@@ -45,11 +45,11 @@ write("PRODUCT", [
     product(P["gra"], 10, 2, 20210218, 0, "", "SAMPLE FOLIAGE GRASS HERBICIDE", "F", "25"),
     product(P["fun"], 10, 3, 20200101, 0, "", "SAMPLE FUNGICIDE NOT A HERBICIDE", "F", "25"),
 ])
-formula = [(P["gly"], 900001, "41.0000"), (P["mix"], 900002, "22.0000"), (P["mix"], 900003, "18.5000"),
-           (P["mix"], 900004, "2.4000"), (P["aux"], 900005, "38.0000"), (P["canc"], 900006, "12.0000"),
-           (P["pre"], 900007, "32.0000"), (P["pre"], 900008, "6.0000"), (P["gra"], 900009, "12.0000"),
-           (P["fun"], 900010, "25.0000")]
-write("FORMULA", [row((r, 11, "n"), (pc, 6, "n"), (pct, 7, "c")) for r, pc, pct in formula])
+formula = [(P["gly"], 900001, 41.0), (P["mix"], 900002, 22.0), (P["mix"], 900003, 18.5),
+           (P["mix"], 900004, 2.4), (P["aux"], 900005, 38.0), (P["canc"], 900006, 12.0),
+           (P["pre"], 900007, 32.0), (P["pre"], 900008, 6.0), (P["gra"], 900009, 12.0),
+           (P["fun"], 900010, 25.0)]
+write("FORMULA", [row((r, 11, "n"), (pc, 6, "n"), (round(pct * 10000), 7, "n")) for r, pc, pct in formula])  # PC_PCT has 4 implied decimals, as in the real files
 write("PRODTYPE", [row((r, 11, "n"), (7 if k != "fun" else 8, 2, "n")) for k, r in P.items()])
 write("TYPENAME", [row((7, 2, "n"), ("Herbicide", 78, "c")), row((8, 2, "n"), ("Fungicide", 78, "c"))])
 names = {

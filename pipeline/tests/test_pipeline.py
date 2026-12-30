@@ -122,7 +122,8 @@ def test_formatters():
     assert bd.fmt_cas("38641-94-0") == "38641-94-0" and bd.fmt_cas("") == ""
     assert bd.fmt_reg("00010701739") == "107-1739" and bd.fmt_reg("weird") == "weird"
     assert bd.parse_pct("41.0000") == 41.0
-    assert bd.parse_pct("   4100") is None  # no explicit decimal: refuse to guess a concentration
+    assert bd.parse_pct("0400000", 4) == 40.0 and bd.parse_pct("0005000", 4) == 0.5  # real values from formula.txt
+    assert bd.parse_pct("0400000") is None  # implied decimal unknown: refuse to guess a concentration
     assert bd.code("07") == "7" and bd.code("000") == "0" and bd.code("A1") == "A1"
 
 
@@ -163,3 +164,21 @@ def test_real_hrac_workbook_header_and_float_groups(tmp_path):
     h = bd.load_hrac(path)
     assert h["glyphosate"]["moa"] == ["9"] and h["glyphosate"]["desc"] == "Inhibition of EPSP synthase"
     assert h["atrazine"]["moa"] == ["5"] and h["pyroxasulfone"]["moa"] == ["15"]
+
+
+def test_infer_pct_decimals_only_when_unambiguous():
+    assert bd.infer_pct_decimals(1_000_000, 0) == 4
+    assert bd.infer_pct_decimals(999_999, 0) is None      # no 100% product seen: can't tell
+    assert bd.infer_pct_decimals(1_000_000, 3) is None    # values above 100%: wrong guess
+    assert bd.infer_pct_decimals(9_999_999, 5) is None
+
+
+def test_malformed_rows_skipped_and_counted_but_wholesale_garbage_fails(tmp_path):
+    ok = "{:06d}{}".format(1, "PRATT LABORATORIES")
+    lines = [ok, "HEZE C WRAPPED NAME LINE", "{:06d}OTHER CO".format(2)] + ["{:06d}CO".format(i) for i in range(3, 400)]
+    (tmp_path / "COMPANY.TXT").write_text("\n".join(lines) + "\n")
+    rows = list(bd.iter_table(tmp_path, "COMPANY"))
+    assert len(rows) == 399 and bd.SKIPPED["COMPANY"] == 1 and rows[0]["CO_NAME"] == "PRATT LABORATORIES"
+    (tmp_path / "COMPANY.TXT").write_text("\n".join(["garbage line %d" % i for i in range(50)]) + "\n")
+    with pytest.raises(bd.ScopeError, match="layout mismatch"):
+        list(bd.iter_table(tmp_path, "COMPANY"))

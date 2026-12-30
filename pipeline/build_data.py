@@ -89,15 +89,21 @@ def find_file(folder: Path, stem: str) -> Path:
     return hits[0]
 
 
+SKIPPED: dict[str, int] = {}
+
+
 def iter_table(folder: Path, stem: str) -> Iterator[dict]:
     """Yield one dict per record of a fixed-width table, values stripped.
 
-    The first rows are validated (numeric key column) so a changed layout fails immediately
-    instead of silently producing garbage.
+    Rows whose numeric key column is not numeric (e.g. a wrapped line from a name containing a
+    line break) are skipped and counted; if more than 2% of a table is malformed the layout has
+    probably changed and the build fails instead of publishing garbage.
     """
     layout = LAYOUTS[stem]
     path = find_file(folder, stem)
-    checked = bad = rows = 0
+    key = NUMERIC_KEY.get(stem)
+    rows = bad = 0
+    first_bad = ""
     with path.open("r", encoding="latin-1", newline="") as fh:
         for line in fh:
             line = line.rstrip("\r\n")
@@ -105,16 +111,18 @@ def iter_table(folder: Path, stem: str) -> Iterator[dict]:
                 continue
             rows += 1
             rec = {name: line[s - 1:e].strip() for name, s, e in layout}
-            if stem in NUMERIC_KEY and checked < 500:
-                checked += 1
-                bad += not rec[NUMERIC_KEY[stem]].isdigit()
-                if checked == 500 and bad / checked > 0.05:
-                    raise ScopeError(f"{stem}: layout mismatch - {bad}/{checked} rows have a non-numeric {NUMERIC_KEY[stem]}. Sample: {line[:100]!r}")
+            if key and not rec[key].isdigit():
+                bad += 1
+                first_bad = first_bad or line[:100]
+                if rows == 500 and bad / rows > 0.05:
+                    raise ScopeError(f"{stem}: layout mismatch - {bad}/{rows} early rows have a non-numeric {key}. Sample: {first_bad!r}")
+                continue
             yield rec
-    if stem in NUMERIC_KEY and 0 < checked < 500 and bad / checked > 0.05:
-        raise ScopeError(f"{stem}: layout mismatch - {bad}/{checked} rows have a non-numeric {NUMERIC_KEY[stem]}")
+    SKIPPED[stem] = bad
     if rows == 0:
         raise ScopeError(f"Table {stem} ({path.name}) is empty")
+    if key and bad / rows > 0.02:
+        raise ScopeError(f"{stem}: layout mismatch - {bad}/{rows} rows have a non-numeric {key}. Sample: {first_bad!r}")
 
 
 def code(s: str) -> str:
@@ -142,16 +150,25 @@ def fmt_cas(raw: str) -> str:
     return f"{int(d[:7])}-{d[7:9]}-{d[9]}"
 
 
-def parse_pct(raw: str) -> float | None:
-    """PC_PCT. Only values with an explicit decimal point are trusted; anything else is left blank
-    rather than risk showing a wrong concentration."""
+def parse_pct(raw: str, decimals: int | None = None) -> float | None:
+    """PC_PCT. EPA stores it as digits with an implied decimal point (e.g. '0400000'). The number of
+    implied decimals is inferred from the data (see infer_pct_decimals); with no explicit '.' and no
+    inferred value we return None rather than risk showing a wrong concentration."""
     raw = raw.strip()
     if "." in raw:
         try:
             return round(float(raw), 4)
         except ValueError:
             return None
+    if decimals is not None and raw.isdigit():
+        return round(int(raw) / 10 ** decimals, 4)
     return None
+
+
+def infer_pct_decimals(max_raw: int, over_100: int) -> int | None:
+    """If the largest PC_PCT in the WHOLE file is exactly 1000000 (100% with 4 implied decimals)
+    and nothing exceeds it, 4 decimals is the only consistent reading. Anything else: unknown."""
+    return 4 if max_raw == 1_000_000 and over_100 == 0 else None
 
 
 def parse_date(s: str) -> str | None:
@@ -279,9 +296,16 @@ def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> d
     products_raw = [r for r in iter_table(folder, "PRODUCT") if r["REG_NR"] in herb_regs]
     present = {r["REG_NR"] for r in products_raw}
     ai_rows: dict[str, list] = {}
+    max_raw = over_100 = 0
     for r in iter_table(folder, "FORMULA"):
+        v = r["PC_PCT"]
+        if v.isdigit():
+            max_raw = max(max_raw, int(v))
+            over_100 += int(v) > 1_000_000
         if r["REG_NR"] in present:
             ai_rows.setdefault(r["REG_NR"], []).append(r)
+    decimals = SCOPE.get("pct_decimals", infer_pct_decimals(max_raw, over_100))
+    print(f"PC_PCT: max raw value {max_raw:,}, {over_100:,} above 1,000,000 -> implied decimals: {decimals if decimals is not None else 'UNKNOWN (concentrations left blank)'}")
     pcs = {r["PC_CODE"] for rows in ai_rows.values() for r in rows}
 
     names: dict[str, list[tuple[str, str]]] = {}
@@ -340,7 +364,7 @@ def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> d
         ais = []
         for f in ai_rows.get(reg, []):
             info = ai_info(f["PC_CODE"])
-            ais.append({"pc": f["PC_CODE"], "name": info["name"], "cas": info["cas"], "pct": parse_pct(f["PC_PCT"]), "moa": info["moa"]})
+            ais.append({"pc": f["PC_CODE"], "name": info["name"], "cas": info["cas"], "pct": parse_pct(f["PC_PCT"], decimals), "moa": info["moa"]})
         can = parse_date(r["CAN_DATE"])
         disp = fmt_reg(reg)
         products.append({
@@ -521,6 +545,7 @@ def main(argv=None) -> int:
     try:
         if a.source == "fixtures":
             SCOPE["allow_small"] = True
+            SCOPE["pct_decimals"] = 4  # fixtures are written in the real implied-decimal format
             data = build(FIXTURES, FIXTURES / "hrac_master.csv", True,
                          [{"name": "SAMPLE FIXTURE - fictional products, not EPA data", "url": "", "retrieved": dt.date.today().isoformat()}])
         else:
@@ -540,6 +565,9 @@ def main(argv=None) -> int:
     write_out(data, a.out)
     c, q = data["meta"]["counts"], data["meta"]["quality"]
     print(f"Wrote {c['products']} products ({c['active']} active), {c['ingredients']} ingredients, {c['moaGroups']} MoA groups -> {a.out}")
+    skipped = {k: v for k, v in SKIPPED.items() if v}
+    if skipped:
+        print(f"Skipped malformed rows: {skipped}")
     print(f"Quality: percent present for {q['ingredientsWithPercent']} ingredient rows; {q['productsWithoutMoa']} products without an HRAC group")
     if data["meta"]["unmatchedMoa"]:
         print(f"Note: {len(data['meta']['unmatchedMoa'])} active ingredient(s) have no HRAC match: {data['meta']['unmatchedMoa'][:15]}")
