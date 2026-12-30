@@ -63,6 +63,7 @@ def test_alternate_brand_names(data):
     assert next(p for p in data["products"] if "Triple" in p["name"])["alts"] == ["Corn Triple Shot"]
     assert not any("Fungicide Brand" in a for p in data["products"] for a in p["alts"])  # non-herbicide's alt names not loaded
     assert next(p for p in data["products"] if "Auxin" in p["name"])["alts"] == []
+    assert all(a.lower() != p["name"].lower() for p in data["products"] for a in p["alts"])  # registered name not repeated
 
 
 def test_hrac_blank_group_is_filled_from_block_above(tmp_path):
@@ -212,3 +213,12 @@ def test_malformed_rows_skipped_and_counted_but_wholesale_garbage_fails(tmp_path
     (tmp_path / "COMPANY.TXT").write_text("\n".join(["garbage line %d" % i for i in range(50)]) + "\n")
     with pytest.raises(bd.ScopeError, match="layout mismatch"):
         list(bd.iter_table(tmp_path, "COMPANY"))
+
+
+def test_hrac_enantiomer_and_alias_matching():
+    h = {"fluazifop-butyl": {"moa": ["1"]}, "quizalofop-ethyl": {"moa": ["1"]}, "dichlorprop-p": {"moa": ["4"]}}
+    assert bd.match_moa(["Fluazifop-P-butyl"], h) == ({"moa": ["1"]}, False)  # flagged approximate
+    q = "Propanoic acid, 2-?4-?(6-chloro-2-quinoxalinyl)oxyphenoxyU-, ethylester, (R)-"  # corrupted name as published by EPA
+    assert bd.match_moa([q], h)[0] == {"moa": ["1"]}
+    assert bd.match_moa(["2-Ethylhexyl (R)-2-(2,4-dichlorophenoxy)propionate"], h)[0] == {"moa": ["4"]}
+    assert bd.match_moa(["Chloropicrin"], h)[0] is None  # genuinely not a herbicide MoA: stays unclassified

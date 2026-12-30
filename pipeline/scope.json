@@ -22,5 +22,10 @@
   ],
   "type_pattern": "herbicide",
   "min_products": 500,
-  "min_hrac_actives": 100
+  "min_hrac_actives": 100,
+  "aliases": {
+    "6-chloro-2-quinoxalinyl": "quizalofop-ethyl",
+    "2-(2,4-dichlorophenoxy)propanoic acid": "dichlorprop-P",
+    "2-(2,4-dichlorophenoxy)propionate": "dichlorprop-P"
+  }
 }

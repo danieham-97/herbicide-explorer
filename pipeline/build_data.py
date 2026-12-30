@@ -296,6 +296,19 @@ def match_moa(names: list[str], hrac: dict[str, dict]) -> tuple[dict | None, boo
     for n in norms:
         if n in hrac:
             return hrac[n], True
+    # Enantiomer-specific ISO names (fluazifop-P-butyl) vs the racemic/parent name HRAC lists (fluazifop-butyl)
+    # share the same mode of action, and vice versa.
+    def plain(x: str) -> str:
+        return re.sub(r"(?<=[a-z])-[pm]-(?=[a-z])", "-", x)
+    hplain = {plain(k): v for k, v in hrac.items()}
+    for n in norms:
+        if plain(n) in hplain:
+            return hplain[plain(n)], False
+    # Hand-checked aliases for EPA names that are chemical names or corrupted in the source file
+    for needle, target in SCOPE.get("aliases", {}).items():
+        t = norm_ai(target)
+        if t in hrac and any(needle.lower() in (n or "").lower() for n in names):
+            return hrac[t], False
     for n in norms:
         for key, val in hrac.items():
             if re.search(rf"\b{re.escape(key)}\b", n) or re.search(rf"\b{re.escape(n)}\b", key):
@@ -338,8 +351,8 @@ def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> d
             cas.setdefault(r["PC_CODE"], fmt_cas(r["CAS_NR"]))
     companies = {int(r["CO_NR"]): r["CO_NAME"] for r in iter_table(folder, "COMPANY")}
     forms = {code(r["FORM_CODE"]): r["FORM_DESC"] for r in iter_table(folder, "FORMNAME")}
-    sites = {code(r["SITE_CODE"]): r["SITE_DESC"] for r in iter_table(folder, "SITENAME")}
-    pests = {r["PEST_CODE"]: r["PEST_DESC"] for r in iter_table(folder, "PESTNAME")}
+    sites = {code(r["SITE_CODE"]): smart_title(r["SITE_DESC"]) for r in iter_table(folder, "SITENAME")}
+    pests = {r["PEST_CODE"]: smart_title(r["PEST_DESC"]) for r in iter_table(folder, "PESTNAME")}
     by_site: dict[str, set] = {}
     for r in iter_table(folder, "PRODSITE"):
         if r["REG_NR"] in present:
@@ -414,7 +427,7 @@ def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> d
             "form": forms.get(code(r["FORM_CODE"]), ""),
             "ais": ais,
             "moa": sorted({c for a in ais for c in a["moa"]}, key=lambda x: (len(x), x)),
-            "alts": alts.get(reg, [])[:15],
+            "alts": [a for a in alts.get(reg, []) if a.lower() != smart_title(r["PROD_NAME"]).lower()][:15],  # EPA repeats the registered name as an "Active" alt row
             "sites": sorted(by_site.get(reg, [])),   # names for now; encoded to vocab ids below
             "pests": sorted(by_pest.get(reg, [])),
         })
