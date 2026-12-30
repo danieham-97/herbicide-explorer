@@ -226,24 +226,27 @@ def load_hrac(path: Path) -> dict[str, dict]:
         return None
 
     c_ai = col("active")
-    c_moa = col("moa") or col("global") or col("group")
+    # The real workbook's group column is simply "HRAC"; older/other layouts use "HRAC Global MoA" / "Group".
+    c_moa = col("hrac") or col("moa") or col("global") or col("group")
     c_wssa = col("wssa") or col("legacy")
-    c_desc = col("mode of action") if col("mode of action") != c_moa else None
+    c_desc = col("mode of action") if col("mode of action") not in (None, c_moa) else None
     if not c_ai or not c_moa:
         raise ScopeError(f"HRAC columns not recognised: {header}")
 
+    def cell(v) -> str:
+        if isinstance(v, float) and v.is_integer():  # Excel stores group 9 as 9.0
+            v = int(v)
+        return re.sub(r"\s+", " ", str(v if v is not None else "")).strip()
+
     out: dict[str, dict] = {}
     for r in body:
-        ai = str(r.get(c_ai) or "").strip()
-        moa = str(r.get(c_moa) or "").strip()
-        if not ai or not moa:
+        ai = cell(r.get(c_ai))
+        moa = re.sub(r"\(.*?\)", " ", cell(r.get(c_moa)))
+        if not ai or not moa.strip():
             continue
         codes = [m.strip() for m in re.split(r"[,/;&]| and ", moa) if m.strip()]
-        out[norm_ai(ai)] = {
-            "moa": codes,
-            "wssa": str(r.get(c_wssa) or "").strip() if c_wssa else "",
-            "desc": str(r.get(c_desc) or "").strip() if c_desc else "",
-        }
+        entry = {"moa": codes, "wssa": cell(r.get(c_wssa)) if c_wssa else "", "desc": cell(r.get(c_desc)) if c_desc else ""}
+        out[norm_ai(ai)] = entry
     if len(out) < SCOPE["min_hrac_actives"] and not SCOPE.get("allow_small"):
         raise ScopeError(f"Only {len(out)} HRAC actives parsed - expected >= {SCOPE['min_hrac_actives']}")
     return out
@@ -265,8 +268,6 @@ def match_moa(names: list[str], hrac: dict[str, dict]) -> tuple[dict | None, boo
 
 # ------------------------------------------------------------------------ build
 def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> dict:
-    hrac = load_hrac(hrac_path)
-
     types = {code(r["TYPE_CODE"]): r["TYPE_DESC"] for r in iter_table(folder, "TYPENAME")}
     herb_types = {c for c, d in types.items() if re.search(SCOPE["type_pattern"], d, re.I)}
     if not herb_types:
@@ -303,6 +304,11 @@ def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> d
     for r in iter_table(folder, "PRODPEST"):
         if r["REG_NR"] in present:
             by_pest.setdefault(r["REG_NR"], set()).add(pests.get(r["PEST_CODE"], r["PEST_CODE"]))
+
+    print(f"EPA parsed: {len(herb_regs):,} herbicide registrations, {len(products_raw):,} product rows, {len(ai_rows):,} with ingredients, "
+          f"{len(pcs):,} distinct ingredients, {len(sites):,} site codes, {len(pests):,} pest codes, {len(companies):,} companies")
+    hrac = load_hrac(hrac_path)  # loaded after the EPA tables so one run reveals problems on both sides
+    print(f"HRAC parsed: {len(hrac):,} actives; groups: {sorted({c for v in hrac.values() for c in v['moa']}, key=lambda x: (len(x), x))}")
 
     def pick_name(pc: str) -> str:
         lst = [(t, n) for t, n in names.get(pc, []) if n]

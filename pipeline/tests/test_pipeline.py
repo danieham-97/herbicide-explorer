@@ -145,3 +145,21 @@ def test_smart_title_keeps_codes():
     assert bd.smart_title("SAMPLE AUXIN 4SL HERBICIDE") == "Sample Auxin 4SL Herbicide"
     assert bd.smart_title("SAMPLE 2,4-D AMINE DF") == "Sample 2,4-D Amine DF"
     assert bd.smart_title("Already Mixed Case") == "Already Mixed Case"
+
+
+def test_real_hrac_workbook_header_and_float_groups(tmp_path):
+    """Header copied from the real 2026 workbook log: group column is just 'HRAC'; Excel stores 9 as 9.0."""
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["2026 HRAC Herbicide Master List"])
+    ws.append(["Molecular Structure", "Active", "Mode of Action", "Chemical Class", "HRAC", "IUPAC", "Formula"])
+    ws.append([None, "glyphosate", "Inhibition of EPSP synthase", "Glycine", 9.0, "N-(phosphonomethyl)glycine", "C3H8NO5P"])
+    ws.append([None, "Atrazine", "Inhibition of photosynthesis at PS II", "Triazine", "5", "x", "y"])
+    ws.append([None, "Pyroxasulfone", "VLCFA inhibitor", "Isoxazoline", "15 (K3)", "x", "y"])
+    path = tmp_path / "h.xlsx"
+    wb.save(path)
+    h = bd.load_hrac(path)
+    assert h["glyphosate"]["moa"] == ["9"] and h["glyphosate"]["desc"] == "Inhibition of EPSP synthase"
+    assert h["atrazine"]["moa"] == ["5"] and h["pyroxasulfone"]["moa"] == ["15"]
