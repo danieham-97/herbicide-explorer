@@ -4,5 +4,8 @@
   "hrac_page": "https://hracglobal.com/tools/2024-hrac-global-herbicide-moa-classification",
   "type_pattern": "herbicide",
   "min_products": 500,
-  "min_hrac_actives": 100
+  "min_hrac_actives": 100,
+  "hrac_fallback_urls": [
+    "https://hracglobal.com/getdoc.php?file=2026-Herbicide-MoA-Classification-Master-List-with-Molecular-Structures.xlsx"
+  ]
 }

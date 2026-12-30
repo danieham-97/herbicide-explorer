@@ -81,3 +81,63 @@ def test_no_zip_links_fails_clearly(server, monkeypatch, tmp_path):
     monkeypatch.setitem(bd.SCOPE, "ppis_page", server + "/hrac")  # page with no zips
     with pytest.raises(bd.ScopeError, match="No .zip links"):
         bd.fetch_live(tmp_path)
+
+
+def _serve(files, monkeypatch):
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path
+            body = files.get(path)
+            self.send_response(200 if body is not None else 404); self.end_headers()
+            body is not None and self.wfile.write(body)
+        def log_message(self, *a): pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+    return srv, base
+
+
+def test_hrac_getdoc_links_without_extension(monkeypatch, tmp_path):
+    """Real HRAC links are getdoc.php?file=... with NO .xlsx ending (this broke the first live run)."""
+    x = make_xlsx()
+    files = {
+        "/hrac": b'<a href="/getdoc.php?file=2026-POSTER.pdf">poster</a>'
+                 b'<a href="/getdoc.php?file=Master-List-WITH-Molecular-Structures_07-08-2026">2026 Master List with Molecular Structures.xlsx</a>'
+                 b'<a href="/getdoc.php?file=Master-List-WITHOUT-molecular-structures-_-07-08-2026">2026 Master List without Molecular Structures.xlsx</a>',
+        "/getdoc.php?file=Master-List-WITHOUT-molecular-structures-_-07-08-2026": x,
+        "/getdoc.php?file=Master-List-WITH-Molecular-Structures_07-08-2026": b"WRONG",
+    }
+    srv, base = _serve(files, monkeypatch)
+    monkeypatch.setitem(bd.SCOPE, "hrac_page", base + "/hrac")
+    monkeypatch.setitem(bd.SCOPE, "hrac_fallback_urls", [])
+    path, url = bd.fetch_hrac(tmp_path)
+    assert "WITHOUT" in url and path.read_bytes()[:2] == b"PK"
+    srv.shutdown()
+
+
+def test_hrac_falls_back_when_page_has_no_links(monkeypatch, tmp_path):
+    files = {"/hrac": b"<html>blocked</html>", "/fallback.xlsx": make_xlsx()}
+    srv, base = _serve(files, monkeypatch)
+    monkeypatch.setitem(bd.SCOPE, "hrac_page", base + "/hrac")
+    monkeypatch.setitem(bd.SCOPE, "hrac_fallback_urls", [base + "/fallback.xlsx"])
+    path, url = bd.fetch_hrac(tmp_path)
+    assert url.endswith("/fallback.xlsx")
+    srv.shutdown()
+
+
+def test_hrac_failure_message_is_diagnostic(monkeypatch, tmp_path):
+    files = {"/hrac": b'<a href="/x.html">Home</a>', "/bad": b"<html>not excel</html>"}
+    srv, base = _serve(files, monkeypatch)
+    monkeypatch.setitem(bd.SCOPE, "hrac_page", base + "/hrac")
+    monkeypatch.setitem(bd.SCOPE, "hrac_fallback_urls", [base + "/bad"])
+    with pytest.raises(bd.ScopeError) as e:
+        bd.fetch_hrac(tmp_path)
+    assert "not an .xlsx" in str(e.value) and "Links seen on page" in str(e.value)
+    srv.shutdown()
+
+
+def test_inventory_lists_files(tmp_path):
+    (tmp_path / "A.TXT").write_text("COL1|COL2\n1|2\n")
+    assert "A.TXT" in bd.inventory(tmp_path) and "COL1|COL2" in bd.inventory(tmp_path)

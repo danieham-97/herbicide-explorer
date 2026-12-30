@@ -326,27 +326,79 @@ def write_out(data: dict, out: Path) -> None:
 
 # ------------------------------------------------------------------------ fetch
 class _Links(HTMLParser):
+    """Collect (href, visible text) for every anchor."""
+
     def __init__(self):
         super().__init__()
-        self.links: list[str] = []
+        self.links: list[tuple[str, str]] = []
+        self._href: str | None = None
+        self._text: list[str] = []
 
     def handle_starttag(self, tag, attrs):
         if tag == "a":
-            href = dict(attrs).get("href")
-            if href:
-                self.links.append(href)
+            self._href = dict(attrs).get("href")
+            self._text = []
+
+    def handle_data(self, data):
+        if self._href is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self._href is not None:
+            self.links.append((self._href, " ".join("".join(self._text).split())))
+            self._href = None
+
+
+UA = "Mozilla/5.0 (compatible; herbicide-tool-pipeline/1.0; +https://github.com/danieham-97/herbicide-explorer)"
 
 
 def http_get(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "herbicide-tool-pipeline/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310 - fixed https sources
         return r.read()
 
 
-def discover(page_url: str, pattern: str) -> list[str]:
+def page_links(page_url: str) -> list[tuple[str, str]]:
     p = _Links()
     p.feed(http_get(page_url).decode("utf-8", errors="replace"))
-    return [urljoin(page_url, h) for h in p.links if re.search(pattern, h, re.I)]
+    return [(urljoin(page_url, h), t) for h, t in p.links if h]
+
+
+def discover(page_url: str, pattern: str) -> list[str]:
+    return [u for u, _ in page_links(page_url) if re.search(pattern, u, re.I)]
+
+
+def fetch_hrac(work: Path) -> tuple[Path, str]:
+    """Download the HRAC master list.
+
+    HRAC serves downloads through getdoc.php?file=... links that often have NO .xlsx
+    extension, so candidates are chosen by 'master list' in the href or link text,
+    preferring the lighter 'without molecular structures' file. Each candidate is
+    verified to be a real .xlsx (zip magic) before use; configured fallback URLs follow.
+    """
+    try:
+        links = page_links(SCOPE["hrac_page"])
+    except Exception as e:  # noqa: BLE001 - fall through to fallbacks
+        print(f"warning: could not read {SCOPE['hrac_page']}: {e}", file=sys.stderr)
+        links = []
+    picks = [(u, t) for u, t in links if re.search(r"master.?list", u + " " + t, re.I) and not re.search(r"\.pdf(\b|$)", u, re.I)]
+    picks.sort(key=lambda ut: "without" not in (ut[0] + " " + ut[1]).lower())  # stable: 'without' first
+    cands = list(dict.fromkeys([u for u, _ in picks] + SCOPE.get("hrac_fallback_urls", [])))
+    tried = []
+    for u in cands:
+        try:
+            data = http_get(u)
+        except Exception as e:  # noqa: BLE001
+            tried.append(f"{u} -> {e}")
+            continue
+        if data[:2] != b"PK":
+            tried.append(f"{u} -> not an .xlsx (starts with {data[:40]!r})")
+            continue
+        path = work / "hrac.xlsx"
+        path.write_bytes(data)
+        return path, u
+    seen = "\n  ".join(f"{t!r} {u}" for u, t in links[:30]) or "(none)"
+    raise ScopeError("Could not download the HRAC master list.\n  Tried:\n  " + "\n  ".join(tried or ["(no candidates)"]) + f"\n  Links seen on page:\n  {seen}")
 
 
 def fetch_live(work: Path) -> tuple[Path, Path, list[dict]]:
@@ -365,20 +417,23 @@ def fetch_live(work: Path) -> tuple[Path, Path, list[dict]]:
         got += 1
     if not got:
         raise ScopeError("No PPIS zip matched ppis_zip_pattern. Links found:\n  " + "\n  ".join(zips))
-    # Flatten so find_table can see every extracted file.
-    hrac_links = discover(SCOPE["hrac_page"], r"master.?list.*without.*\.xlsx|without.*molecular.*\.xlsx")
-    if not hrac_links:
-        hrac_links = discover(SCOPE["hrac_page"], r"\.xlsx$")
-    if not hrac_links:
-        raise ScopeError(f"No HRAC master list .xlsx link found on {SCOPE['hrac_page']}")
-    hrac_path = work / "hrac.xlsx"
-    hrac_path.write_bytes(http_get(hrac_links[0]))
+    hrac_path, hrac_url = fetch_hrac(work)
     srcs = [
         {"name": "EPA Pesticide Product Information System (PPIS), FIFRA Section 3", "url": SCOPE["ppis_page"], "retrieved": now},
-        {"name": "HRAC Global Herbicide MoA Classification master list", "url": hrac_links[0], "retrieved": now},
+        {"name": "HRAC Global Herbicide MoA Classification master list", "url": hrac_url, "retrieved": now},
         {"name": "EPA Pesticide Product Label System (record links)", "url": PPLS_SEARCH, "retrieved": now},
     ]
     return ppis_dir, hrac_path, srcs
+
+
+def inventory(folder: Path) -> str:
+    """List extracted files with their first line, so a layout mismatch is diagnosable from the log."""
+    lines = []
+    for p in sorted(folder.rglob("*")):
+        if p.is_file():
+            head = p.read_bytes()[:200].decode("utf-8", "replace").splitlines()[:1]
+            lines.append(f"  {p.relative_to(folder)}  {p.stat().st_size:,} B  | {(head[0] if head else '')[:150]}")
+    return "\n".join(lines[:80]) or "  (no files extracted)"
 
 
 def main(argv=None) -> int:
@@ -393,8 +448,13 @@ def main(argv=None) -> int:
                          [{"name": "SAMPLE FIXTURE - fictional products, not EPA data", "url": "", "retrieved": dt.date.today().isoformat()}])
         else:
             with tempfile.TemporaryDirectory() as td:
-                folder, hrac, srcs = fetch_live(Path(td))
-                data = build(folder, hrac, False, srcs)
+                try:
+                    folder, hrac, srcs = fetch_live(Path(td))
+                    data = build(folder, hrac, False, srcs)
+                except ScopeError:
+                    if (Path(td) / "ppis").exists():
+                        print("Extracted EPA files:\n" + inventory(Path(td) / "ppis"), file=sys.stderr)
+                    raise
     except ScopeError as e:
         print(f"BUILD FAILED: {e}", file=sys.stderr)
         return 2
