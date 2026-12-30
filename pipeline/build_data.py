@@ -2,19 +2,20 @@
 """Build public/data/*.json for the herbicide tool.
 
 Sources
-  * EPA Pesticide Product Information System (PPIS) Section 3 tables
-    https://www.epa.gov/pesticides/PPISdata  (documented layout: REG_NR hub,
-    PC_CODE -> CHEMNAME/CHEMCAS, code vocabularies)
-  * HRAC Global Herbicide MoA Classification master list
+  * EPA Pesticide Product Information System (PPIS), FIFRA Section 3 ASCII files
+    https://www.epa.gov/pesticides/PPISdata
+    FIXED-WIDTH, HEADERLESS text; record layouts from the PPIS Data Dictionary (Jan 12, 2021).
+    REG_NR (11 chars) = 6-digit company number + 5-digit product number and joins most tables.
+  * HRAC Global Herbicide MoA Classification master list (.xlsx)
     https://hracglobal.com/tools/2024-hrac-global-herbicide-moa-classification
 
 Usage
   python pipeline/build_data.py --source fixtures   # offline test data (SAMPLE)
   python pipeline/build_data.py --source live       # download from EPA + HRAC
 
-Standard library only, plus openpyxl when the HRAC list is an .xlsx.
-The build fails loudly (non-zero exit) when expected columns are missing or the
-result looks implausible, so a changed EPA/HRAC format never publishes bad data.
+Standard library only, plus openpyxl for the HRAC workbook.
+The build fails loudly (non-zero exit) when a layout no longer looks right, a table is missing,
+or the result looks implausible, so a changed EPA/HRAC format never publishes bad data.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ import urllib.request
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Iterator
 from urllib.parse import urljoin
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,13 +42,38 @@ PPLS_RECORD = "https://ordspub.epa.gov/ords/pesticides/f?p=PPLS:102:::NO::P102_R
 PPLS_SEARCH = "https://ordspub.epa.gov/ords/pesticides/f?p=PPLS:1"
 CHEM_SEARCH = "https://ordspub.epa.gov/ords/pesticides/f?p=CHEMICALSEARCH:1"
 
-# Words that describe the salt / ester form of an active ingredient. Stripped so
-# "Glyphosate isopropylamine salt" matches HRAC's "Glyphosate".
+# --------------------------------------------------------------------------- layouts
+# (field, start, end) are 1-based inclusive character positions from the PPIS Data Dictionary.
+LAYOUTS: dict[str, list[tuple[str, int, int]]] = {
+    "PRODUCT": [("REG_NR", 1, 11), ("FORM_CODE", 12, 13), ("TOX_CODE", 14, 14), ("APPR_DATE", 15, 22), ("CAN_DATE", 23, 30),
+                ("CT_CODE", 31, 32), ("PROD_NAME", 33, 102), ("RUP_FLAG", 103, 103), ("PM_CODE", 104, 105), ("COND_FLAG", 106, 106)],
+    "FORMULA": [("REG_NR", 1, 11), ("PC_CODE", 12, 17), ("PC_PCT", 18, 24)],
+    "PRODTYPE": [("REG_NR", 1, 11), ("TYPE_CODE", 12, 13)],
+    "TYPENAME": [("TYPE_CODE", 1, 2), ("TYPE_DESC", 3, 80)],
+    "CHEMNAME": [("PC_CODE", 1, 6), ("CNAME_TYPE", 7, 26), ("PC_NAME", 27, 296), ("DISPLAY_IND", 297, 297)],
+    "CHEMCAS": [("PC_CODE", 1, 6), ("CAS_NR", 7, 16)],
+    "COMPANY": [("CO_NR", 1, 6), ("CO_NAME", 7, 66)],
+    "FORMNAME": [("FORM_CODE", 1, 2), ("FORM_DESC", 3, 80)],
+    "SITENAME": [("SITE_CODE", 1, 9), ("SITE_DESC", 10, 109)],
+    "PRODSITE": [("REG_NR", 1, 11), ("SITE_CODE", 12, 20)],
+    "PESTNAME": [("PEST_CODE", 1, 9), ("PEST_DESC", 10, 109)],
+    "PRODPEST": [("REG_NR", 1, 11), ("PEST_CODE", 12, 20)],
+}
+# One numeric key per table, checked on the first rows to catch a changed layout early.
+NUMERIC_KEY = {"PRODUCT": "REG_NR", "FORMULA": "REG_NR", "PRODTYPE": "REG_NR", "TYPENAME": "TYPE_CODE", "CHEMNAME": "PC_CODE",
+               "CHEMCAS": "PC_CODE", "COMPANY": "CO_NR", "FORMNAME": "FORM_CODE", "SITENAME": "SITE_CODE",
+               "PRODSITE": "REG_NR", "PRODPEST": "REG_NR"}
+TOX = {"0": "None", "1": "Danger", "2": "Warning", "3": "Caution"}  # TOX_CODE vocabulary from the dictionary
+# CNAME_TYPE preference for the display name (best first); "Trade" names are never used for display or matching.
+NAME_PREF = ["ANSI", "ISO", "BSI", "Other Common", "WASSA", "WSSA", "ESA", "CSA", "ICPC", "JMAF", "MAFJ", "ESJ", "FCH",
+             "CAS 9CI", "Other Systematic", "IUPAC", "CAS 8CI", "CAS 7CI", "CAS 6CI"]
+
+# Words naming the salt / ester form of an active ingredient; stripped so "Glyphosate-isopropylammonium"
+# matches HRAC's "Glyphosate". Applied to BOTH sides of the comparison.
 FORM_WORDS = (
-    r"isopropylamine|isopropyl amine|diglycolamine|dimethylamine|potassium|sodium|ammonium salt|"
-    r"choline|triethylamine|trolamine|monoethanolamine|diethanolamine|"
-    r"2-ethylhexyl ester|butoxyethyl ester|isooctyl ester|methyl ester|ethyl ester|ester|"
-    r"salt|acid|n,n-bis\(3-aminopropyl\)methylamine|bapma|dga|ipa|dma"
+    r"isopropylamine|isopropyl amine|isopropylammonium|diglycolamine|diglycolammonium|dimethylamine|dimethylammonium|"
+    r"potassium|sodium|ammonium|choline|triethylamine|trolamine|monoethanolamine|diethanolamine|"
+    r"2-ethylhexyl ester|butoxyethyl ester|isooctyl ester|methyl ester|ethyl ester|ester|salt|acid|bapma|dga|ipa|dma"
 )
 
 
@@ -54,47 +81,107 @@ class ScopeError(RuntimeError):
     pass
 
 
-# --------------------------------------------------------------------------- IO
-def read_table(path: Path) -> list[dict]:
-    """Read a delimited text table with a header row. Keys upper-cased.
-
-    The delimiter is the most frequent of , | tab ; in the header line (more reliable than
-    sniffing a sample). Rows with extra or missing fields never crash: extras are folded into
-    the last column and short rows are padded, so one malformed line can't sink the build.
-    """
-    raw = path.read_bytes().decode("utf-8-sig", errors="replace")
-    lines = raw.splitlines()
-    header_line = next((ln for ln in lines if ln.strip()), "")
-    delim = max(",|\t;", key=header_line.count)
-    if header_line.count(delim) == 0:
-        raise ScopeError(f"{path.name}: no delimiter found in header line {header_line[:120]!r}")
-    rdr = csv.reader(io.StringIO(raw), delimiter=delim)
-    header = [h.strip().upper() for h in next(rdr, [])]
-    rows = []
-    for rec in rdr:
-        if not any(c.strip() for c in rec):
-            continue
-        if len(rec) > len(header):
-            rec = rec[: len(header) - 1] + [delim.join(rec[len(header) - 1:])]
-        rec = rec + [""] * (len(header) - len(rec))
-        rows.append({h: v.strip() for h, v in zip(header, rec)})
-    return rows
-
-
-def find_table(folder: Path, stem: str, required: tuple[str, ...]) -> list[dict]:
-    hits = [p for p in folder.rglob("*") if p.is_file() and p.stem.upper() == stem]
+# ------------------------------------------------------------------ fixed-width IO
+def find_file(folder: Path, stem: str) -> Path:
+    hits = sorted(p for p in folder.rglob("*") if p.is_file() and p.stem.upper() == stem)
     if not hits:
-        raise ScopeError(f"Missing table {stem} in {folder}")
-    rows = read_table(hits[0])
-    if not rows:
-        raise ScopeError(f"Table {stem} is empty")
-    missing = [c for c in required if c not in rows[0]]
-    if missing:
-        raise ScopeError(
-            f"Table {stem} is missing column(s) {missing}; found {sorted(rows[0])}. "
-            "EPA may have changed the file layout - update pipeline/build_data.py."
-        )
-    return rows
+        raise ScopeError(f"Missing table {stem} under {folder}")
+    return hits[0]
+
+
+def iter_table(folder: Path, stem: str) -> Iterator[dict]:
+    """Yield one dict per record of a fixed-width table, values stripped.
+
+    The first rows are validated (numeric key column) so a changed layout fails immediately
+    instead of silently producing garbage.
+    """
+    layout = LAYOUTS[stem]
+    path = find_file(folder, stem)
+    checked = bad = rows = 0
+    with path.open("r", encoding="latin-1", newline="") as fh:
+        for line in fh:
+            line = line.rstrip("\r\n")
+            if not line.strip():
+                continue
+            rows += 1
+            rec = {name: line[s - 1:e].strip() for name, s, e in layout}
+            if stem in NUMERIC_KEY and checked < 500:
+                checked += 1
+                bad += not rec[NUMERIC_KEY[stem]].isdigit()
+                if checked == 500 and bad / checked > 0.05:
+                    raise ScopeError(f"{stem}: layout mismatch - {bad}/{checked} rows have a non-numeric {NUMERIC_KEY[stem]}. Sample: {line[:100]!r}")
+            yield rec
+    if stem in NUMERIC_KEY and 0 < checked < 500 and bad / checked > 0.05:
+        raise ScopeError(f"{stem}: layout mismatch - {bad}/{checked} rows have a non-numeric {NUMERIC_KEY[stem]}")
+    if rows == 0:
+        raise ScopeError(f"Table {stem} ({path.name}) is empty")
+
+
+def code(s: str) -> str:
+    """Normalise a numeric code ('07' == '7')."""
+    s = s.strip()
+    return (s.lstrip("0") or "0") if s.isdigit() else s
+
+
+def fmt_reg(reg: str) -> str:
+    """'00010701739' -> '107-1739' (6-digit company + 5-digit product)."""
+    reg = reg.strip()
+    if len(reg) == 11 and reg.isdigit():
+        return f"{int(reg[:6])}-{int(reg[6:])}"
+    return reg
+
+
+def fmt_cas(raw: str) -> str:
+    """CAS_NR is stored as 10 digits displayed ZZZZZZ9-99-9 (e.g. 0038641940 -> 38641-94-0)."""
+    raw = raw.strip()
+    if "-" in raw:
+        return raw
+    if not raw.isdigit():
+        return ""
+    d = raw.zfill(10)
+    return f"{int(d[:7])}-{d[7:9]}-{d[9]}"
+
+
+def parse_pct(raw: str) -> float | None:
+    """PC_PCT. Only values with an explicit decimal point are trusted; anything else is left blank
+    rather than risk showing a wrong concentration."""
+    raw = raw.strip()
+    if "." in raw:
+        try:
+            return round(float(raw), 4)
+        except ValueError:
+            return None
+    return None
+
+
+def parse_date(s: str) -> str | None:
+    s = s.strip()
+    if not s or set(s) == {"0"}:
+        return None
+    for f in ("%Y%m%d", "%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            return dt.datetime.strptime(s, f).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+KEEP_UPPER = {"DF", "EC", "SL", "SC", "WG", "WDG", "WP", "EW", "ME", "ULV", "LV", "ODF", "XP", "GR", "DG", "SG",
+              "FL", "AS", "CS", "II", "III", "IV", "EZ", "HC", "RTU", "RTS", "OD", "SE", "ZC", "EG"}
+
+
+def smart_title(name: str) -> str:
+    """Title-case an ALL-CAPS product name without mangling codes like 4SL, 2,4-D or DF."""
+    if not name.isupper():
+        return name
+
+    def fix(m: re.Match) -> str:
+        w = m.group(0)
+        if any(c.isdigit() for c in w) or w in KEEP_UPPER or "." in w or len(w) == 1:
+            return w
+        return w[0] + w[1:].lower()
+
+    return re.sub(r"[A-Z0-9][A-Z0-9.,'&/-]*", fix, name)
 
 
 # ------------------------------------------------------------------ HRAC / names
@@ -162,143 +249,115 @@ def load_hrac(path: Path) -> dict[str, dict]:
     return out
 
 
-def match_moa(name: str, hrac: dict[str, dict]) -> dict | None:
-    n = norm_ai(name)
-    if n in hrac:
-        return hrac[n]
-    # Whole-word containment either way ("dicamba" in "dicamba, sodium salt")
-    for key, val in hrac.items():
-        if re.search(rf"\b{re.escape(key)}\b", n) or re.search(rf"\b{re.escape(n)}\b", key):
-            return val
-    return None
+def match_moa(names: list[str], hrac: dict[str, dict]) -> tuple[dict | None, bool]:
+    """Match any of an ingredient's names to HRAC. Returns (entry, exact). Exact name match wins;
+    whole-word containment is a fallback and flagged as approximate."""
+    norms = [norm_ai(n) for n in names if n]
+    for n in norms:
+        if n in hrac:
+            return hrac[n], True
+    for n in norms:
+        for key, val in hrac.items():
+            if re.search(rf"\b{re.escape(key)}\b", n) or re.search(rf"\b{re.escape(n)}\b", key):
+                return val, False
+    return None, False
 
 
 # ------------------------------------------------------------------------ build
-KEEP_UPPER = {"DF", "EC", "SL", "SC", "WG", "WDG", "WP", "EW", "ME", "ULV", "LV", "ODF", "XP", "GR", "DG", "SG",
-              "FL", "AS", "CS", "II", "III", "IV", "EZ", "HC", "RTU", "RTS", "OD", "SE", "ZC", "EG"}
-
-
-def smart_title(name: str) -> str:
-    """Title-case an ALL-CAPS product name without mangling codes like 4SL, 2,4-D or DF."""
-    if not name.isupper():
-        return name
-
-    def fix(m: re.Match) -> str:
-        w = m.group(0)
-        if any(c.isdigit() for c in w) or w in KEEP_UPPER or "." in w:
-            return w
-        if len(w) == 1:
-            return w
-        return w[0] + w[1:].lower()
-
-    return re.sub(r"[A-Z0-9][A-Z0-9.,'&/-]*", fix, name)
-
-
-def fmt_reg(reg: str) -> str:
-    """Normalise to 'company-product' (leading zeros trimmed) for display."""
-    parts = reg.strip().split("-")
-    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
-        return "-".join([str(int(parts[0])), str(int(parts[1])), *parts[2:]])
-    return reg.strip()
-
-
-def parse_date(s: str) -> str | None:
-    s = s.strip()
-    for f in ("%Y%m%d", "%Y-%m-%d", "%m/%d/%Y"):
-        try:
-            return dt.datetime.strptime(s, f).date().isoformat()
-        except ValueError:
-            continue
-    return None
-
-
 def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> dict:
-    product = find_table(folder, "PRODUCT", ("REG_NR", "PROD_NAME"))
-    formula = find_table(folder, "FORMULA", ("REG_NR", "PC_CODE"))
-    prodtype = find_table(folder, "PRODTYPE", ("REG_NR", "TYPE_CODE"))
-    typename = find_table(folder, "TYPENAME", ("TYPE_CODE", "TYPE_DESC"))
-    chemname = find_table(folder, "CHEMNAME", ("PC_CODE", "PC_NAME"))
-    chemcas = find_table(folder, "CHEMCAS", ("PC_CODE", "CAS_NR"))
-    company = find_table(folder, "COMPANY", ("CO_NR", "CO_NAME"))
-    formname = find_table(folder, "FORMNAME", ("FORM_CODE", "FORM_DESC"))
-    toxname = find_table(folder, "TOXNAME", ("TOX_CODE", "TOX_DESC"))
-    sitename = find_table(folder, "SITENAME", ("SITE_CODE", "SITE_DESC"))
-    prodsite = find_table(folder, "PRODSITE", ("REG_NR", "SITE_CODE"))
-    pestname = find_table(folder, "PESTNAME", ("PEST_CODE", "PEST_DESC"))
-    prodpest = find_table(folder, "PRODPEST", ("REG_NR", "PEST_CODE"))
     hrac = load_hrac(hrac_path)
 
-    herb_types = {r["TYPE_CODE"] for r in typename if re.search(SCOPE["type_pattern"], r["TYPE_DESC"], re.I)}
+    types = {code(r["TYPE_CODE"]): r["TYPE_DESC"] for r in iter_table(folder, "TYPENAME")}
+    herb_types = {c for c, d in types.items() if re.search(SCOPE["type_pattern"], d, re.I)}
     if not herb_types:
-        raise ScopeError("No herbicide pesticide-type code found in TYPENAME")
-    herb_regs = {r["REG_NR"] for r in prodtype if r["TYPE_CODE"] in herb_types}
+        raise ScopeError(f"No herbicide pesticide-type code found in TYPENAME (types: {sorted(types.values())[:15]})")
+    herb_regs = {r["REG_NR"] for r in iter_table(folder, "PRODTYPE") if code(r["TYPE_CODE"]) in herb_types}
+    if not herb_regs:
+        raise ScopeError("PRODTYPE has no herbicide products")
 
-    names = {}
-    for r in chemname:  # prefer the first (primary) name per PC_CODE
-        names.setdefault(r["PC_CODE"], r["PC_NAME"])
+    products_raw = [r for r in iter_table(folder, "PRODUCT") if r["REG_NR"] in herb_regs]
+    present = {r["REG_NR"] for r in products_raw}
+    ai_rows: dict[str, list] = {}
+    for r in iter_table(folder, "FORMULA"):
+        if r["REG_NR"] in present:
+            ai_rows.setdefault(r["REG_NR"], []).append(r)
+    pcs = {r["PC_CODE"] for rows in ai_rows.values() for r in rows}
+
+    names: dict[str, list[tuple[str, str]]] = {}
+    for r in iter_table(folder, "CHEMNAME"):
+        if r["PC_CODE"] in pcs:
+            names.setdefault(r["PC_CODE"], []).append((r["CNAME_TYPE"], r["PC_NAME"]))
     cas = {}
-    for r in chemcas:
-        cas.setdefault(r["PC_CODE"], r["CAS_NR"])
-    companies = {r["CO_NR"].lstrip("0") or "0": r["CO_NAME"] for r in company}
-    forms = {r["FORM_CODE"]: r["FORM_DESC"] for r in formname}
-    tox = {r["TOX_CODE"]: r["TOX_DESC"] for r in toxname}
-    sites = {r["SITE_CODE"]: r["SITE_DESC"] for r in sitename}
-    pests = {r["PEST_CODE"]: r["PEST_DESC"] for r in pestname}
+    for r in iter_table(folder, "CHEMCAS"):
+        if r["PC_CODE"] in pcs:
+            cas.setdefault(r["PC_CODE"], fmt_cas(r["CAS_NR"]))
+    companies = {int(r["CO_NR"]): r["CO_NAME"] for r in iter_table(folder, "COMPANY")}
+    forms = {code(r["FORM_CODE"]): r["FORM_DESC"] for r in iter_table(folder, "FORMNAME")}
+    sites = {code(r["SITE_CODE"]): r["SITE_DESC"] for r in iter_table(folder, "SITENAME")}
+    pests = {r["PEST_CODE"]: r["PEST_DESC"] for r in iter_table(folder, "PESTNAME")}
+    by_site: dict[str, set] = {}
+    for r in iter_table(folder, "PRODSITE"):
+        if r["REG_NR"] in present:
+            by_site.setdefault(r["REG_NR"], set()).add(sites.get(code(r["SITE_CODE"]), r["SITE_CODE"]))
+    by_pest: dict[str, set] = {}
+    for r in iter_table(folder, "PRODPEST"):
+        if r["REG_NR"] in present:
+            by_pest.setdefault(r["REG_NR"], set()).add(pests.get(r["PEST_CODE"], r["PEST_CODE"]))
 
-    by_reg_ai: dict[str, list] = {}
-    for r in formula:
-        by_reg_ai.setdefault(r["REG_NR"], []).append(r)
-    by_reg_site: dict[str, set] = {}
-    for r in prodsite:
-        by_reg_site.setdefault(r["REG_NR"], set()).add(sites.get(r["SITE_CODE"], r["SITE_CODE"]))
-    by_reg_pest: dict[str, set] = {}
-    for r in prodpest:
-        by_reg_pest.setdefault(r["REG_NR"], set()).add(pests.get(r["PEST_CODE"], r["PEST_CODE"]))
+    def pick_name(pc: str) -> str:
+        lst = [(t, n) for t, n in names.get(pc, []) if n]
+        for pref in NAME_PREF:
+            for t, n in lst:
+                if t == pref:
+                    return n
+        return next((n for t, n in lst if t.lower() != "trade"), lst[0][1] if lst else pc)
 
-    products, unmatched = [], set()
-    for r in product:
-        reg = r["REG_NR"]
-        if reg not in herb_regs:
-            continue
-        co_nr = reg.split("-")[0].lstrip("0") or "0"
-        ais = []
-        for f in by_reg_ai.get(reg, []):
-            nm = names.get(f["PC_CODE"], f["PC_CODE"])
-            m = match_moa(nm, hrac)
+    ai_cache: dict[str, dict] = {}
+    unmatched: set[str] = set()
+    approx: set[str] = set()
+
+    def ai_info(pc: str) -> dict:
+        if pc not in ai_cache:
+            disp = pick_name(pc)
+            cand = [disp] + [n for t, n in names.get(pc, []) if t.lower() != "trade"]
+            m, exact = match_moa(cand, hrac)
             if not m:
-                unmatched.add(nm)
-            try:
-                pct = float(f.get("PC_PCT", ""))
-            except ValueError:
-                pct = None
-            ais.append({
-                "pc": f["PC_CODE"], "name": nm, "cas": cas.get(f["PC_CODE"], ""),
-                "pct": pct, "moa": (m or {}).get("moa", []),
-            })
-        can = parse_date(r.get("CAN_DATE", ""))
-        status = "Cancelled" if can or r.get("CT_CODE") else "Active"
+                unmatched.add(disp)
+            elif not exact:
+                approx.add(disp)
+            ai_cache[pc] = {"name": disp, "cas": cas.get(pc, ""), "moa": (m or {}).get("moa", [])}
+        return ai_cache[pc]
+
+    products = []
+    for r in products_raw:
+        reg = r["REG_NR"]
+        ais = []
+        for f in ai_rows.get(reg, []):
+            info = ai_info(f["PC_CODE"])
+            ais.append({"pc": f["PC_CODE"], "name": info["name"], "cas": info["cas"], "pct": parse_pct(f["PC_PCT"]), "moa": info["moa"]})
+        can = parse_date(r["CAN_DATE"])
         disp = fmt_reg(reg)
         products.append({
             "reg": disp,
             "name": smart_title(r["PROD_NAME"]),
-            "company": companies.get(co_nr, f"Company {co_nr}"),
-            "companyNo": co_nr,
-            "status": status,
-            "regDate": parse_date(r.get("APPR_DATE", "")),
+            "company": companies.get(int(reg[:6]), f"Company {int(reg[:6])}"),
+            "companyNo": str(int(reg[:6])),
+            "status": "Cancelled" if can else "Active",
+            "regDate": parse_date(r["APPR_DATE"]),
             "canDate": can,
-            "rup": r.get("RUP_FLAG", "").upper() == "Y",
-            "tox": tox.get(r.get("TOX_CODE", ""), ""),
-            "form": forms.get(r.get("FORM_CODE", ""), ""),
+            "rup": r["RUP_FLAG"].upper() == "T",
+            "tox": TOX.get(code(r["TOX_CODE"]), ""),
+            "form": forms.get(code(r["FORM_CODE"]), ""),
             "ais": ais,
             "moa": sorted({c for a in ais for c in a["moa"]}, key=lambda x: (len(x), x)),
-            "sites": sorted(by_reg_site.get(reg, [])),
-            "pests": sorted(by_reg_pest.get(reg, [])),
+            "sites": sorted(by_site.get(reg, [])),
+            "pests": sorted(by_pest.get(reg, [])),
             "pplsUrl": PPLS_RECORD.format(reg=disp),
         })
 
     if len(products) < SCOPE["min_products"] and not SCOPE.get("allow_small"):
         raise ScopeError(f"Only {len(products)} herbicide products found - expected >= {SCOPE['min_products']}")
-    products.sort(key=lambda p: p["name"].lower())
+    products.sort(key=lambda p: (p["name"].lower(), p["reg"]))
 
     ing: dict[str, dict] = {}
     for p in products:
@@ -311,18 +370,22 @@ def build(folder: Path, hrac_path: Path, sample: bool, sources: list[dict]) -> d
 
     moa_groups: dict[str, dict] = {}
     for v in hrac.values():
-        for code in v["moa"]:
-            g = moa_groups.setdefault(code, {"code": code, "wssa": v["wssa"], "desc": v["desc"]})
+        for c in v["moa"]:
+            g = moa_groups.setdefault(c, {"code": c, "wssa": v["wssa"], "desc": v["desc"]})
             g["wssa"] = g["wssa"] or v["wssa"]
             g["desc"] = g["desc"] or v["desc"]
     moa = sorted(moa_groups.values(), key=lambda g: (len(g["code"]), g["code"]))
 
+    n_pct = sum(a["pct"] is not None for p in products for a in p["ais"])
+    n_ai = sum(len(p["ais"]) for p in products)
     meta = {
         "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "sample": sample,
         "counts": {"products": len(products), "active": sum(p["status"] == "Active" for p in products),
                    "ingredients": len(ingredients), "moaGroups": len(moa)},
+        "quality": {"ingredientsWithPercent": f"{n_pct}/{n_ai}", "productsWithoutMoa": sum(not p["moa"] for p in products)},
         "unmatchedMoa": sorted(unmatched),
+        "approximateMoa": sorted(approx),
         "sources": sources,
         "pplsSearchUrl": PPLS_SEARCH,
     }
@@ -365,7 +428,7 @@ UA = "Mozilla/5.0 (compatible; herbicide-tool-pipeline/1.0; +https://github.com/
 
 def http_get(url: str) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310 - fixed https sources
+    with urllib.request.urlopen(req, timeout=300) as r:  # noqa: S310 - fixed https sources
         return r.read()
 
 
@@ -375,17 +438,13 @@ def page_links(page_url: str) -> list[tuple[str, str]]:
     return [(urljoin(page_url, h), t) for h, t in p.links if h]
 
 
-def discover(page_url: str, pattern: str) -> list[str]:
-    return [u for u, _ in page_links(page_url) if re.search(pattern, u, re.I)]
-
-
 def fetch_hrac(work: Path) -> tuple[Path, str]:
     """Download the HRAC master list.
 
-    HRAC serves downloads through getdoc.php?file=... links that often have NO .xlsx
-    extension, so candidates are chosen by 'master list' in the href or link text,
-    preferring the lighter 'without molecular structures' file. Each candidate is
-    verified to be a real .xlsx (zip magic) before use; configured fallback URLs follow.
+    HRAC serves downloads through getdoc.php?file=... links that often have NO .xlsx extension,
+    so candidates are chosen by 'master list' in the href or link text, preferring the lighter
+    'without molecular structures' file. Each candidate is verified to be a real .xlsx (zip magic)
+    before use; configured fallback URLs follow.
     """
     try:
         links = page_links(SCOPE["hrac_page"])
@@ -416,18 +475,17 @@ def fetch_live(work: Path) -> tuple[Path, Path, list[dict]]:
     now = dt.date.today().isoformat()
     ppis_dir = work / "ppis"
     ppis_dir.mkdir()
-    zips = discover(SCOPE["ppis_page"], r"\.zip$")
-    if not zips:
+    links = {Path(u.split("?")[0]).stem.lower(): u for u, _ in page_links(SCOPE["ppis_page"]) if u.split("?")[0].lower().endswith(".zip")}
+    if not links:
         raise ScopeError(f"No .zip links found on {SCOPE['ppis_page']}; EPA may have restructured the page.")
-    got = 0
-    for z in zips:
-        if not re.search(SCOPE["ppis_zip_pattern"], z, re.I):
-            continue
-        with zipfile.ZipFile(io.BytesIO(http_get(z))) as zf:
-            zf.extractall(ppis_dir / Path(z).stem)
-        got += 1
-    if not got:
-        raise ScopeError("No PPIS zip matched ppis_zip_pattern. Links found:\n  " + "\n  ".join(zips))
+    for stem in SCOPE["ppis_zips"]:
+        url = links.get(stem) or SCOPE["ppis_base"].format(stem=stem)
+        try:
+            blob = http_get(url)
+            with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+                zf.extractall(ppis_dir / stem)
+        except Exception as e:  # noqa: BLE001
+            raise ScopeError(f"Could not fetch/extract {stem}.zip from {url}: {e}\n  Zip links seen on page: {sorted(links)}") from e
     hrac_path, hrac_url = fetch_hrac(work)
     srcs = [
         {"name": "EPA Pesticide Product Information System (PPIS), FIFRA Section 3", "url": SCOPE["ppis_page"], "retrieved": now},
@@ -438,11 +496,11 @@ def fetch_live(work: Path) -> tuple[Path, Path, list[dict]]:
 
 
 def inventory(folder: Path) -> str:
-    """List extracted files with their first line, so a layout mismatch is diagnosable from the log."""
+    """List extracted files with their first lines, so a layout mismatch is diagnosable from the log."""
     lines = []
     for p in sorted(folder.rglob("*")):
         if p.is_file():
-            head = p.read_bytes()[:900].decode("utf-8", "replace").splitlines()[:3]
+            head = p.read_bytes()[:900].decode("latin-1").splitlines()[:3]
             lines.append(f"  {p.relative_to(folder)}  {p.stat().st_size:,} B")
             lines.extend(f"      | {h[:180]}" for h in head)
     return "\n".join(lines[:200]) or "  (no files extracted)"
@@ -452,6 +510,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", choices=("fixtures", "live"), default="live")
     ap.add_argument("--out", type=Path, default=ROOT / "public" / "data")
+    ap.add_argument("--inventory", action="store_true", help="live mode: print each EPA file's first lines even on success")
     a = ap.parse_args(argv)
     try:
         if a.source == "fixtures":
@@ -463,6 +522,8 @@ def main(argv=None) -> int:
                 try:
                     folder, hrac, srcs = fetch_live(Path(td))
                     data = build(folder, hrac, False, srcs)
+                    if a.inventory:
+                        print("Extracted EPA files:\n" + inventory(folder))
                 except Exception:  # noqa: BLE001 - print diagnostics for any live failure, then re-raise
                     if (Path(td) / "ppis").exists():
                         print("Extracted EPA files:\n" + inventory(Path(td) / "ppis"), file=sys.stderr)
@@ -471,10 +532,13 @@ def main(argv=None) -> int:
         print(f"BUILD FAILED: {e}", file=sys.stderr)
         return 2
     write_out(data, a.out)
-    c = data["meta"]["counts"]
+    c, q = data["meta"]["counts"], data["meta"]["quality"]
     print(f"Wrote {c['products']} products ({c['active']} active), {c['ingredients']} ingredients, {c['moaGroups']} MoA groups -> {a.out}")
+    print(f"Quality: percent present for {q['ingredientsWithPercent']} ingredient rows; {q['productsWithoutMoa']} products without an HRAC group")
     if data["meta"]["unmatchedMoa"]:
-        print(f"Note: {len(data['meta']['unmatchedMoa'])} active ingredient(s) have no HRAC match: {data['meta']['unmatchedMoa'][:8]}")
+        print(f"Note: {len(data['meta']['unmatchedMoa'])} active ingredient(s) have no HRAC match: {data['meta']['unmatchedMoa'][:15]}")
+    if data["meta"]["approximateMoa"]:
+        print(f"Note: {len(data['meta']['approximateMoa'])} matched approximately (name contained): {data['meta']['approximateMoa'][:15]}")
     return 0
 
 

@@ -89,7 +89,7 @@ with sync_playwright() as p:
     pg.click('[data-a="preset"][data-v="std"]')
     pg2c = b.new_page(); pg2c.goto(base + "#tab=reports&sel=99999-2&preset=custom&fields=reg,cas&sub=summary"); pg2c.wait_for_selector(".sheet")
     t = pg2c.inner_text("#report-body")
-    check("shared URL restores custom fields", "CAS numbers" in t and "1912-24-9" in t and "Toxicity" not in t, t[:200]); pg2c.close()
+    check("shared URL restores custom fields", "CAS numbers" in t and "1912-24-9" in t and "Signal word" not in t, t[:200]); pg2c.close()
 
     pg.click('nav [data-a="tab"][data-v="labels"]')
     check("3 labels rendered", pg.locator("#label-preview .label").count() == 3)

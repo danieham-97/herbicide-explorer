@@ -1,3 +1,2 @@
-CO_NR,CO_NAME
-99999,SAMPLE AGRO COMPANY A
-99998,SAMPLE AGRO COMPANY B
+099999SAMPLE AGRO COMPANY A                                       
+099998SAMPLE AGRO COMPANY B                                       

@@ -1,4 +1,3 @@
-PEST_CODE,PEST_DESC
-5001,Annual broadleaf weeds
-5002,Annual grasses
-5003,Perennial weeds
+050000001Annual broadleaf weeds                                                                              
+050000002Annual grasses                                                                                      
+050000003Perennial weeds                                                                                     

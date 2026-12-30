@@ -1,4 +1,3 @@
-FORM_CODE,FORM_DESC
-L,Liquid
-F,Flowable concentrate
-G,Granular
+10Liquid                                                                        
+20Flowable concentrate                                                          
+30Granular                                                                      

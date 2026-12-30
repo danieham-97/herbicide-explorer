@@ -63,7 +63,7 @@ const FIELDS = [
   { id: "regDate", label: "Registered", sets: "se", html: (p) => fmtDate(p.regDate), csv: (p) => p.regDate || "" },
   { id: "canDate", label: "Cancelled", sets: "e", html: (p) => fmtDate(p.canDate), csv: (p) => p.canDate || "" },
   { id: "rup", label: "Restricted use", sets: "se", html: (p) => (p.rup ? "Yes" : "No"), csv: (p) => (p.rup ? "Yes" : "No") },
-  { id: "tox", label: "Toxicity category", sets: "se", html: (p) => esc(p.tox || "—"), csv: (p) => p.tox },
+  { id: "tox", label: "Signal word (toxicity)", sets: "se", html: (p) => esc(p.tox || "—"), csv: (p) => p.tox },
   { id: "form", label: "Formulation", sets: "se", html: (p) => esc(p.form || "—"), csv: (p) => p.form },
   { id: "ais", label: "Active ingredients (with %)", sets: "mse", html: (p) => p.ais.map((a) => `${esc(a.name)}${a.pct != null ? ` (${a.pct}%)` : ""}`).join("<br>") || "—", csv: (p) => p.ais.map((a) => `${a.name}${a.pct != null ? ` ${a.pct}%` : ""}`).join("; ") },
   { id: "cas", label: "CAS numbers", sets: "e", html: (p) => p.ais.filter((a) => a.cas).map((a) => `${esc(a.name)}: ${esc(a.cas)}`).join("<br>") || "—", csv: (p) => p.ais.filter((a) => a.cas).map((a) => `${a.name}: ${a.cas}`).join("; ") },
@@ -136,7 +136,8 @@ function viewAbout() {
   <p>Each product links to its <strong>EPA Pesticide Product Label System (PPLS)</strong> record, where the EPA-accepted label PDF lives. This tool does not host or reproduce labels.</p>
   <h3>Limits to keep in mind</h3><ul>
   <li>Federal registration does not mean a product is approved in your state; some states restrict or require additional registration.</li>
-  <li>Mode-of-action groups come from the HRAC master list and are matched by active-ingredient name. ${m.unmatchedMoa?.length ? `Not matched: ${esc(m.unmatchedMoa.join(", "))}.` : ""} Check unmatched ingredients before relying on them.</li>
+  <li>Mode-of-action groups come from the HRAC master list and are matched by active-ingredient name. ${m.unmatchedMoa?.length ? `Not matched (${m.unmatchedMoa.length}): ${esc(m.unmatchedMoa.slice(0, 25).join(", "))}${m.unmatchedMoa.length > 25 ? "…" : ""}.` : ""} ${m.approximateMoa?.length ? `Matched by partial name (${m.approximateMoa.length}): ${esc(m.approximateMoa.slice(0, 25).join(", "))}${m.approximateMoa.length > 25 ? "…" : ""}.` : ""} Check these before relying on them.</li>
+  ${m.quality ? `<li>Data quality: concentration (%) is present for ${esc(m.quality.ingredientsWithPercent)} ingredient entries; ${esc(m.quality.productsWithoutMoa)} products have no HRAC group.</li>` : ""}
   <li>Resistance depends on the weed species and field history. See the <a href="https://www.weedscience.org" target="_blank" rel="noopener">International Herbicide-Resistant Weed Database</a> for species-specific cases.</li>
   <li>Reference labels and reports made here are convenience documents, <strong>not</strong> EPA-accepted labeling.</li></ul></div>`;
 }
@@ -152,7 +153,7 @@ function labelHtml(p) {
     <div class="nm">${esc(p.name)}</div>
     <div>${esc(p.company)}${p.form ? " · " + esc(p.form) : ""}</div>
     <div class="row2">${p.moa.length ? `<div><div style="font-size:.65rem;font-weight:700">HRAC GROUP</div><div class="moabig">${esc(p.moa.join(" + "))}</div></div>` : ""}
-      <div style="flex:1">${p.rup ? '<div class="rupb">RESTRICTED USE PESTICIDE</div>' : ""}${p.tox ? `<div style="margin-top:4px"><b>Tox:</b> ${esc(p.tox)}</div>` : ""}${p.status === "Cancelled" ? '<div class="rupb" style="margin-top:4px">EPA STATUS: CANCELLED</div>' : ""}</div></div>
+      <div style="flex:1">${p.rup ? '<div class="rupb">RESTRICTED USE PESTICIDE</div>' : ""}${p.tox ? `<div style="margin-top:4px"><b>Signal word:</b> ${esc(p.tox)}</div>` : ""}${p.status === "Cancelled" ? '<div class="rupb" style="margin-top:4px">EPA STATUS: CANCELLED</div>' : ""}</div></div>
     <table><thead><tr><th>Active ingredient</th>${S.labelCas ? "<th>CAS</th>" : ""}<th>%</th><th>HRAC</th></tr></thead><tbody>
       ${p.ais.map((a) => `<tr><td>${esc(a.name)}</td>${S.labelCas ? `<td>${esc(a.cas)}</td>` : ""}<td>${a.pct ?? ""}</td><td>${esc(a.moa.join(", ") || "—")}</td></tr>`).join("")}</tbody></table>
     ${p.sites.length ? `<div><b>Registered sites (EPA data):</b> ${esc(p.sites.slice(0, 8).join("; "))}${p.sites.length > 8 ? "…" : ""}</div>` : ""}

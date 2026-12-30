@@ -29,7 +29,7 @@ jobs:
         run: python -m pytest -q pipeline/tests
       - name: Rebuild data from EPA + HRAC
         if: github.event_name != 'push'
-        run: python pipeline/build_data.py --source live
+        run: python pipeline/build_data.py --source live --inventory
       - name: Commit data if it changed
         if: github.event_name != 'push'
         run: |

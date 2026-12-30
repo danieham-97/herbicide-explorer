@@ -1,3 +1,2 @@
-TYPE_CODE,TYPE_DESC
-HB,Herbicide
-FG,Fungicide
+07Herbicide                                                                     
+08Fungicide                                                                     

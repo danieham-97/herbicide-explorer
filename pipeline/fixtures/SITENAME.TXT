@@ -1,4 +1,3 @@
-SITE_CODE,SITE_DESC
-1001,Corn (field)
-1002,Soybeans
-1003,Fallow cropland
+010000001Corn (field)                                                                                        
+010000002Soybeans                                                                                            
+010000003Fallow cropland                                                                                     

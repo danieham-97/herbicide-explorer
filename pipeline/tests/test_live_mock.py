@@ -1,8 +1,8 @@
-"""Exercise the live-download path (link discovery, zip extraction, xlsx header
-detection) against a local mock server. This validates our logic, NOT EPA's real
-file formats - those need a run with network access to epa.gov / hracglobal.com."""
+"""Exercise the live-download path (link discovery, per-table zips, xlsx header detection and the
+HRAC getdoc.php link shape) against a local mock server. This validates our logic with files in
+EPA's real fixed-width format; the live workflow is what validates EPA's actual files."""
+import csv
 import io
-import shutil
 import sys
 import threading
 import urllib.request
@@ -17,11 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import build_data as bd  # noqa: E402
 
 
-def make_zip(names):
+def one_zip(stem):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        for n in names:
-            z.write(bd.FIXTURES / n, f"data/{n}")  # nested folder, like real archives may be
+        z.write(bd.FIXTURES / f"{stem.upper()}.TXT", f"{stem}.txt")  # real archives hold e.g. product.txt
     return buf.getvalue()
 
 
@@ -31,105 +30,92 @@ def make_xlsx():
     ws.append(["2026 HRAC Global Herbicide MoA Classification"])  # title row above the header
     ws.append([])
     ws.append(["Active ingredient", "HRAC Global MoA", "Legacy WSSA group", "Mode of action"])
-    import csv
     for r in list(csv.reader(open(bd.FIXTURES / "hrac_master.csv")))[1:]:
         ws.append(r)
-    b = io.BytesIO(); wb.save(b); return b.getvalue()
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
 
 
-@pytest.fixture
-def server(monkeypatch):
-    files = {
-        "/ppis": b'<a href="/f/Section3-active.zip">s3</a> <a href="/f/other.pdf">x</a> <a href="/f/Vocabulary.zip">v</a>',
-        "/f/Section3-active.zip": make_zip(["PRODUCT.TXT", "FORMULA.TXT", "PRODTYPE.TXT", "PRODSITE.TXT", "PRODPEST.TXT"]),
-        "/f/Vocabulary.zip": make_zip(["TYPENAME.TXT", "CHEMNAME.TXT", "CHEMCAS.TXT", "COMPANY.TXT", "FORMNAME.TXT",
-                                       "TOXNAME.TXT", "SITENAME.TXT", "PESTNAME.TXT"]),
-        "/hrac": b'<a href="/f/2026-Herbicide-MoA-Classification-Master-List-with-Molecular-Structures.xlsx">a</a>'
-                 b'<a href="/f/2026-Herbicide-MoA-Classification-Master-List-without-Molecular-Structures.xlsx">b</a>',
-        "/f/2026-Herbicide-MoA-Classification-Master-List-without-Molecular-Structures.xlsx": make_xlsx(),
-    }
-
+def serve(files):
     class H(BaseHTTPRequestHandler):
         def do_GET(self):
             body = files.get(self.path)
-            self.send_response(200 if body else 404); self.end_headers()
-            body and self.wfile.write(body)
-        def log_message(self, *a): pass
+            self.send_response(200 if body is not None else 404)
+            self.end_headers()
+            if body is not None:
+                self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
 
     srv = HTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_port}"
-    monkeypatch.setitem(bd.SCOPE, "ppis_page", base + "/ppis")
-    monkeypatch.setitem(bd.SCOPE, "hrac_page", base + "/hrac")
-    monkeypatch.setitem(bd.SCOPE, "allow_small", True)
     urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))  # bypass proxy for localhost
+    return srv, f"http://127.0.0.1:{srv.server_port}"
+
+
+@pytest.fixture
+def mock(monkeypatch):
+    stems = bd.SCOPE["ppis_zips"]
+    files = {f"/f/{s}.zip": one_zip(s) for s in stems}
+    files["/ppis"] = ("".join(f'<a href="/f/{s}.zip">{s}</a>' for s in stems if s != "pestname") + '<a href="/f/site24c.zip">x</a>').encode()
+    # pestname.zip is deliberately NOT linked on the page: the configured base URL must be the fallback.
+    files["/base/pestname.zip"] = files["/f/pestname.zip"]
+    files["/hrac"] = (b'<a href="/getdoc.php?file=2026-POSTER.pdf">poster</a>'
+                      b'<a href="/getdoc.php?file=Master-List-WITH-Molecular-Structures_07-08-2026">2026 Master List with Molecular Structures.xlsx</a>'
+                      b'<a href="/getdoc.php?file=Master-List-WITHOUT-molecular-structures-_-07-08-2026">2026 Master List without Molecular Structures.xlsx</a>')
+    files["/getdoc.php?file=Master-List-WITHOUT-molecular-structures-_-07-08-2026"] = make_xlsx()
+    files["/getdoc.php?file=Master-List-WITH-Molecular-Structures_07-08-2026"] = b"WRONG"
+    srv, base = serve(files)
+    monkeypatch.setitem(bd.SCOPE, "ppis_page", base + "/ppis")
+    monkeypatch.setitem(bd.SCOPE, "ppis_base", base + "/base/{stem}.zip")
+    monkeypatch.setitem(bd.SCOPE, "hrac_page", base + "/hrac")
+    monkeypatch.setitem(bd.SCOPE, "hrac_fallback_urls", [])
+    monkeypatch.setitem(bd.SCOPE, "allow_small", True)
     yield base
     srv.shutdown()
 
 
-def test_live_path_end_to_end(server, tmp_path):
+def test_live_path_end_to_end(mock, tmp_path):
     folder, hrac, srcs = bd.fetch_live(tmp_path)
     data = bd.build(folder, hrac, False, srcs)
-    assert data["meta"]["sample"] is False
-    assert len(data["products"]) == 6
+    assert data["meta"]["sample"] is False and len(data["products"]) == 6
     triple = next(p for p in data["products"] if "Triple" in p["name"])
-    assert triple["moa"] == ["5", "15", "27"]
-    assert "without-Molecular" in srcs[1]["url"]  # prefers the lighter list
+    assert triple["moa"] == ["5", "15", "27"] and triple["pests"] == ["Annual broadleaf weeds", "Annual grasses"]
+    assert "WITHOUT" in srcs[1]["url"]  # prefers the lighter list, found despite having no .xlsx extension
 
 
-def test_no_zip_links_fails_clearly(server, monkeypatch, tmp_path):
-    monkeypatch.setitem(bd.SCOPE, "ppis_page", server + "/hrac")  # page with no zips
+def test_main_live_writes_files_and_prints_inventory(mock, tmp_path, capsys):
+    assert bd.main(["--source", "live", "--out", str(tmp_path), "--inventory"]) == 0
+    out = capsys.readouterr().out
+    assert "Extracted EPA files" in out and "product.txt" in out
+    assert (tmp_path / "products.json").exists()
+
+
+def test_missing_zip_fails_clearly(mock, monkeypatch, tmp_path):
+    monkeypatch.setitem(bd.SCOPE, "ppis_base", mock + "/nowhere/{stem}.zip")
+    with pytest.raises(bd.ScopeError, match=r"Could not fetch/extract pestname\.zip"):
+        bd.fetch_live(tmp_path)
+
+
+def test_no_zip_links_fails_clearly(mock, monkeypatch, tmp_path):
+    monkeypatch.setitem(bd.SCOPE, "ppis_page", mock + "/hrac")  # page with no zips
     with pytest.raises(bd.ScopeError, match="No .zip links"):
         bd.fetch_live(tmp_path)
 
 
-def _serve(files, monkeypatch):
-    class H(BaseHTTPRequestHandler):
-        def do_GET(self):
-            path = self.path
-            body = files.get(path)
-            self.send_response(200 if body is not None else 404); self.end_headers()
-            body is not None and self.wfile.write(body)
-        def log_message(self, *a): pass
-
-    srv = HTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_port}"
-    urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-    return srv, base
-
-
-def test_hrac_getdoc_links_without_extension(monkeypatch, tmp_path):
-    """Real HRAC links are getdoc.php?file=... with NO .xlsx ending (this broke the first live run)."""
-    x = make_xlsx()
-    files = {
-        "/hrac": b'<a href="/getdoc.php?file=2026-POSTER.pdf">poster</a>'
-                 b'<a href="/getdoc.php?file=Master-List-WITH-Molecular-Structures_07-08-2026">2026 Master List with Molecular Structures.xlsx</a>'
-                 b'<a href="/getdoc.php?file=Master-List-WITHOUT-molecular-structures-_-07-08-2026">2026 Master List without Molecular Structures.xlsx</a>',
-        "/getdoc.php?file=Master-List-WITHOUT-molecular-structures-_-07-08-2026": x,
-        "/getdoc.php?file=Master-List-WITH-Molecular-Structures_07-08-2026": b"WRONG",
-    }
-    srv, base = _serve(files, monkeypatch)
-    monkeypatch.setitem(bd.SCOPE, "hrac_page", base + "/hrac")
-    monkeypatch.setitem(bd.SCOPE, "hrac_fallback_urls", [])
-    path, url = bd.fetch_hrac(tmp_path)
-    assert "WITHOUT" in url and path.read_bytes()[:2] == b"PK"
-    srv.shutdown()
-
-
 def test_hrac_falls_back_when_page_has_no_links(monkeypatch, tmp_path):
-    files = {"/hrac": b"<html>blocked</html>", "/fallback.xlsx": make_xlsx()}
-    srv, base = _serve(files, monkeypatch)
+    srv, base = serve({"/hrac": b"<html>blocked</html>", "/fallback.xlsx": make_xlsx()})
     monkeypatch.setitem(bd.SCOPE, "hrac_page", base + "/hrac")
     monkeypatch.setitem(bd.SCOPE, "hrac_fallback_urls", [base + "/fallback.xlsx"])
-    path, url = bd.fetch_hrac(tmp_path)
+    _, url = bd.fetch_hrac(tmp_path)
     assert url.endswith("/fallback.xlsx")
     srv.shutdown()
 
 
 def test_hrac_failure_message_is_diagnostic(monkeypatch, tmp_path):
-    files = {"/hrac": b'<a href="/x.html">Home</a>', "/bad": b"<html>not excel</html>"}
-    srv, base = _serve(files, monkeypatch)
+    srv, base = serve({"/hrac": b'<a href="/x.html">Home</a>', "/bad": b"<html>not excel</html>"})
     monkeypatch.setitem(bd.SCOPE, "hrac_page", base + "/hrac")
     monkeypatch.setitem(bd.SCOPE, "hrac_fallback_urls", [base + "/bad"])
     with pytest.raises(bd.ScopeError) as e:
@@ -138,6 +124,7 @@ def test_hrac_failure_message_is_diagnostic(monkeypatch, tmp_path):
     srv.shutdown()
 
 
-def test_inventory_lists_files(tmp_path):
-    (tmp_path / "A.TXT").write_text("COL1|COL2\n1|2\n")
-    assert "A.TXT" in bd.inventory(tmp_path) and "COL1|COL2" in bd.inventory(tmp_path)
+def test_inventory_lists_files_and_first_lines(tmp_path):
+    (tmp_path / "A.TXT").write_text("000001071739001976010119760622  X\nsecond\n")
+    inv = bd.inventory(tmp_path)
+    assert "A.TXT" in inv and "000001071739" in inv and "second" in inv

@@ -1,5 +1,4 @@
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -17,22 +16,25 @@ def data(tmp_path_factory):
     return {p.stem: json.loads(p.read_text()) for p in out.glob("*.json")}
 
 
+# ---------------------------------------------------------------- build results
 def test_only_herbicides(data):
     names = [p["name"] for p in data["products"]]
     assert not any("Fungicide" in n for n in names)
     assert len(names) == 6
 
 
-def test_moa_matching_strips_salts(data):
+def test_display_name_prefers_ansi_over_trade_and_matches_moa(data):
     p = next(p for p in data["products"] if "Glyphosate" in p["name"])
-    assert p["ais"][0]["name"] == "Glyphosate isopropylamine salt"
+    assert p["ais"][0]["name"] == "Glyphosate-isopropylammonium"  # not the Trade or IUPAC name
     assert p["moa"] == ["9"]
+    atrazine = next(a for q in data["products"] for a in q["ais"] if a["pc"] == "900002")
+    assert atrazine["name"] == "Atrazine"  # fixture lists the Trade name first; ANSI must win
 
 
 def test_premix_collects_all_groups(data):
     p = next(p for p in data["products"] if "Triple" in p["name"])
     assert p["moa"] == ["5", "15", "27"]
-    assert p["rup"] is True
+    assert p["rup"] is True and p["tox"] == "Warning" and p["form"] == "Flowable concentrate"
     assert sum(a["pct"] for a in p["ais"]) == pytest.approx(42.9)
 
 
@@ -40,17 +42,22 @@ def test_cancelled_status_and_dates(data):
     p = next(p for p in data["products"] if "Cancelled" in p["name"])
     assert p["status"] == "Cancelled" and p["canDate"] == "2023-12-15"
     assert data["meta"]["counts"]["active"] == 5
+    active = next(p for p in data["products"] if "Glyphosate" in p["name"])
+    assert active["canDate"] is None and active["regDate"] == "2012-03-05"
 
 
-def test_reg_number_and_links(data):
-    p = data["products"][0]
-    assert p["pplsUrl"].startswith("https://ordspub.epa.gov/")
-    assert p["pplsUrl"].endswith(p["reg"])
+def test_reg_number_company_cas_sites_pests(data):
+    p = next(p for p in data["products"] if "Auxin" in p["name"])
+    assert p["reg"] == "99999-3" and p["companyNo"] == "99999" and p["company"] == "SAMPLE AGRO COMPANY A"
+    assert p["pplsUrl"].endswith("P102_REG_NUM:99999-3")
+    assert p["ais"][0]["cas"] == "104040-79-1"
+    assert p["sites"] == ["Corn (field)", "Fallow cropland"] and p["pests"] == ["Annual broadleaf weeds"]
 
 
 def test_sample_flag_and_no_unmatched(data):
     assert data["meta"]["sample"] is True
     assert data["meta"]["unmatchedMoa"] == []
+    assert data["meta"]["quality"]["ingredientsWithPercent"] == "9/9"
 
 
 def test_ingredient_counts(data):
@@ -58,40 +65,83 @@ def test_ingredient_counts(data):
     assert atrazine["products"] == 1 and atrazine["moa"] == ["5"]
 
 
-def test_missing_column_fails_loudly(tmp_path):
-    for f in (bd.FIXTURES).iterdir():
-        (tmp_path / f.name).write_text(f.read_text())
-    (tmp_path / "PRODUCT.TXT").write_text("REG,NAME\n1-1,X\n")
-    with pytest.raises(bd.ScopeError, match="missing column"):
-        bd.build(tmp_path, tmp_path / "hrac_master.csv", True, [])
+# ------------------------------------------------------------ real EPA record shapes
+# Lines below are verbatim from EPA's live PPIS files, as seen in the first real workflow log.
+REAL_PRODUCT = [
+    "000001071739001976010119760622  SOUTHERN'S SOLUBLE OIL".ljust(102) + "F  N",
+    "000001085129001976010119760622  SQUIRREL TEN-EIGHTY POISON".ljust(102) + "F  N",
+]
 
 
-def test_live_thresholds_reject_tiny_result(tmp_path):
-    bd.SCOPE.pop("allow_small", None)
+def test_real_product_lines_parse(tmp_path):
+    (tmp_path / "product.txt").write_text("\r\n".join(REAL_PRODUCT) + "\r\n")  # CRLF like a Windows-made file
+    rows = list(bd.iter_table(tmp_path, "PRODUCT"))
+    r = rows[0]
+    assert r["REG_NR"] == "00000107173" and r["PROD_NAME"] == "SOUTHERN'S SOLUBLE OIL"
+    assert r["APPR_DATE"] == "19760101" and r["CAN_DATE"] == "19760622"
+    assert r["RUP_FLAG"] == "F" and r["COND_FLAG"] == "N"
+    assert bd.parse_date(r["CAN_DATE"]) == "1976-06-22" and bd.parse_date("00000000") is None
+    assert bd.fmt_reg(r["REG_NR"]) == "1-7173"
+
+
+def test_real_prodsite_and_sitename_lines(tmp_path):
+    (tmp_path / "prodsite.txt").write_text("00000300001540002705\n00000300001560202701\n")
+    (tmp_path / "sitename.txt").write_text("010000000SMALL FRUITS (ALL OR UNSPECIFIED)\n010000001BERRY FARMS\n")
+    ps = list(bd.iter_table(tmp_path, "PRODSITE"))
+    assert ps[0]["REG_NR"] == "00000300001" and ps[0]["SITE_CODE"] == "540002705"
+    assert bd.fmt_reg(ps[0]["REG_NR"]) == "3-1"
+    sn = list(bd.iter_table(tmp_path, "SITENAME"))
+    assert sn[0]["SITE_CODE"] == "010000000" and sn[0]["SITE_DESC"] == "SMALL FRUITS (ALL OR UNSPECIFIED)"
+    assert bd.code(sn[0]["SITE_CODE"]) == "10000000"
+
+
+# ---------------------------------------------------------------- guards and helpers
+def test_layout_mismatch_fails_loudly(tmp_path):
+    (tmp_path / "PRODUCT.TXT").write_text("\n".join("THIS IS NOT FIXED WIDTH DATA %d" % i for i in range(30)) + "\n")
+    with pytest.raises(bd.ScopeError, match="layout mismatch"):
+        list(bd.iter_table(tmp_path, "PRODUCT"))
+
+
+def test_missing_table_and_empty_table(tmp_path):
+    with pytest.raises(bd.ScopeError, match="Missing table"):
+        list(bd.iter_table(tmp_path, "FORMULA"))
+    (tmp_path / "FORMULA.TXT").write_text("\n\n")
+    with pytest.raises(bd.ScopeError, match="empty"):
+        list(bd.iter_table(tmp_path, "FORMULA"))
+
+
+def test_live_thresholds_reject_tiny_result(monkeypatch):
+    monkeypatch.delitem(bd.SCOPE, "allow_small", raising=False)
     with pytest.raises(bd.ScopeError, match="expected >="):
         bd.build(bd.FIXTURES, bd.FIXTURES / "hrac_master.csv", False, [])
 
 
+def test_formatters():
+    assert bd.fmt_cas("0038641940") == "38641-94-0"
+    assert bd.fmt_cas("0001912249") == "1912-24-9"
+    assert bd.fmt_cas("38641-94-0") == "38641-94-0" and bd.fmt_cas("") == ""
+    assert bd.fmt_reg("00010701739") == "107-1739" and bd.fmt_reg("weird") == "weird"
+    assert bd.parse_pct("41.0000") == 41.0
+    assert bd.parse_pct("   4100") is None  # no explicit decimal: refuse to guess a concentration
+    assert bd.code("07") == "7" and bd.code("000") == "0" and bd.code("A1") == "A1"
+
+
 def test_norm_ai():
     assert bd.norm_ai("Dicamba, diglycolamine salt") == "dicamba"
+    assert bd.norm_ai("Glyphosate-isopropylammonium") == "glyphosate"
+    assert bd.norm_ai("Glufosinate-ammonium") == "glufosinate"
     assert bd.norm_ai("2,4-D, 2-ethylhexyl ester") == "2,4-d"
+
+
+def test_exact_match_beats_containment():
+    hrac = {"mcpa": {"moa": ["4"]}, "mcpa-thioethyl": {"moa": ["4x"]}}
+    entry, exact = bd.match_moa(["MCPA-thioethyl"], hrac)
+    assert exact and entry["moa"] == ["4x"]
+    entry, exact = bd.match_moa(["MCPA-butotyl"], hrac)
+    assert not exact and entry["moa"] == ["4"]
 
 
 def test_smart_title_keeps_codes():
     assert bd.smart_title("SAMPLE AUXIN 4SL HERBICIDE") == "Sample Auxin 4SL Herbicide"
     assert bd.smart_title("SAMPLE 2,4-D AMINE DF") == "Sample 2,4-D Amine DF"
     assert bd.smart_title("Already Mixed Case") == "Already Mixed Case"
-
-
-def test_read_table_tolerates_ragged_rows_and_pipe_delimiter(tmp_path):
-    f = tmp_path / "PRODUCT.TXT"
-    f.write_text("REG_NR|PROD_NAME|NOTE\n1-1|ALPHA|ok\n1-2|BETA|has|extra|pipes\n1-3|SHORT\n\n")
-    rows = bd.read_table(f)
-    assert [r["REG_NR"] for r in rows] == ["1-1", "1-2", "1-3"]
-    assert rows[1]["NOTE"] == "has|extra|pipes" and rows[2]["NOTE"] == ""
-
-
-def test_read_table_comma_header_with_quoted_commas(tmp_path):
-    f = tmp_path / "T.TXT"
-    f.write_text('A,B\n1,"x, y"\n')
-    assert bd.read_table(f)[0]["B"] == "x, y"
