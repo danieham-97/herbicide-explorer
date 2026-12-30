@@ -55,6 +55,12 @@ def serve(files):
     return srv, f"http://127.0.0.1:{srv.server_port}"
 
 
+@pytest.fixture(autouse=True)
+def _isolated_cache(monkeypatch, tmp_path_factory):
+    monkeypatch.setattr(bd, "CACHE", tmp_path_factory.mktemp("cache"))
+    monkeypatch.setattr(bd, "RETRY_DELAY", 0)
+
+
 @pytest.fixture
 def mock(monkeypatch):
     stems = bd.SCOPE["ppis_zips"]
@@ -112,6 +118,24 @@ def test_hrac_falls_back_when_page_has_no_links(monkeypatch, tmp_path):
     monkeypatch.setitem(bd.SCOPE, "hrac_fallback_urls", [base + "/fallback.xlsx"])
     _, url = bd.fetch_hrac(tmp_path)
     assert url.endswith("/fallback.xlsx")
+    srv.shutdown()
+
+
+def test_hrac_uses_cached_copy_when_site_blocks(monkeypatch, tmp_path, capsys):
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(bd, "CACHE", cache)
+    srv, base = serve({"/hrac": b"<html>bot check</html>", "/ok.xlsx": make_xlsx()})
+    monkeypatch.setattr(bd, "http_get", lambda u, attempts=1, _g=bd.http_get: _g(u, 1))  # no sleeping between retries
+    monkeypatch.setitem(bd.SCOPE, "hrac_page", base + "/hrac")
+    # 1) a good download is saved as the last good copy
+    monkeypatch.setitem(bd.SCOPE, "hrac_fallback_urls", [base + "/ok.xlsx"])
+    bd.fetch_hrac(tmp_path)
+    assert (cache / "hrac-master-list.xlsx").read_bytes()[:2] == b"PK"
+    # 2) later the site only serves an HTML page: the cached copy is used, with a warning
+    monkeypatch.setitem(bd.SCOPE, "hrac_fallback_urls", [])
+    path, desc = bd.fetch_hrac(tmp_path / "second") if (tmp_path / "second").mkdir() is None else (None, None)
+    assert path.read_bytes()[:2] == b"PK" and "cached copy" in desc
+    assert "WARNING" in capsys.readouterr().err
     srv.shutdown()
 
 

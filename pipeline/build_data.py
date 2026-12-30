@@ -28,6 +28,7 @@ import io
 import json
 import re
 import sys
+import time
 import tempfile
 import urllib.request
 import zipfile
@@ -504,16 +505,33 @@ class _Links(HTMLParser):
 UA = "Mozilla/5.0 (compatible; herbicide-tool-pipeline/1.0; +https://github.com/danieham-97/herbicide-explorer)"
 
 
-def http_get(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=300) as r:  # noqa: S310 - fixed https sources
-        return r.read()
+RETRY_DELAY = 5
+HEADERS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*;q=0.8", "Accept-Language": "en-US,en;q=0.9"}
+
+
+def http_get(url: str, attempts: int = 3) -> bytes:
+    """GET with a few retries; sites occasionally return transient errors or bot-check pages."""
+    last: Exception | None = None
+    for i in range(attempts):
+        try:
+            req = urllib.request.Request(url, headers=HEADERS)
+            with urllib.request.urlopen(req, timeout=300) as r:  # noqa: S310 - fixed https sources
+                return r.read()
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if i + 1 < attempts:
+                time.sleep(RETRY_DELAY * (i + 1))
+    assert last is not None
+    raise last
 
 
 def page_links(page_url: str) -> list[tuple[str, str]]:
     p = _Links()
     p.feed(http_get(page_url).decode("utf-8", errors="replace"))
     return [(urljoin(page_url, h), t) for h, t in p.links if h]
+
+
+CACHE = Path(__file__).resolve().parent / "cache"
 
 
 def fetch_hrac(work: Path) -> tuple[Path, str]:
@@ -544,7 +562,19 @@ def fetch_hrac(work: Path) -> tuple[Path, str]:
             continue
         path = work / "hrac.xlsx"
         path.write_bytes(data)
+        CACHE.mkdir(parents=True, exist_ok=True)  # keep the last good copy, committed by the workflow
+        (CACHE / "hrac-master-list.xlsx").write_bytes(data)
+        (CACHE / "hrac-master-list.url").write_text(f"{u}\n{dt.date.today().isoformat()}\n")
         return path, u
+    cached = CACHE / "hrac-master-list.xlsx"
+    if cached.exists() and cached.read_bytes()[:2] == b"PK":
+        url_file = CACHE / "hrac-master-list.url"
+        src, when = (url_file.read_text().split() + ["", ""])[:2] if url_file.exists() else ("", "")
+        print("WARNING: HRAC site could not be downloaded; using the last good copy kept in the repo"
+              f" (downloaded {when or 'earlier'}). Tried:\n  " + "\n  ".join(tried), file=sys.stderr)
+        path = work / "hrac.xlsx"
+        path.write_bytes(cached.read_bytes())
+        return path, (src or SCOPE["hrac_page"]) + f" (cached copy from {when or 'an earlier run'})"
     seen = "\n  ".join(f"{t!r} {u}" for u, t in links[:30]) or "(none)"
     raise ScopeError("Could not download the HRAC master list.\n  Tried:\n  " + "\n  ".join(tried or ["(no candidates)"]) + f"\n  Links seen on page:\n  {seen}")
 
